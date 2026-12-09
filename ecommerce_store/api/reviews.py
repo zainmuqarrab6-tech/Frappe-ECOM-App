@@ -1,5 +1,12 @@
 import frappe
 from frappe import _
+from ecommerce_store.api.rate_limit_utils import throttle
+
+GENERIC_ERROR = _("An unexpected error occurred. Please try again.")
+
+def _safe_error(context="reviews api error"):
+    frappe.log_error(title=context, message=frappe.get_traceback())
+    return {"status":"error","message":GENERIC_ERROR}
 
 @frappe.whitelist(allow_guest=True)
 def get_product_reviews(product_id):
@@ -7,6 +14,7 @@ def get_product_reviews(product_id):
     Returns approved customer reviews, average star rating, and breakdown for a product.
     """
     try:
+        throttle(120, 60)
         if not product_id:
             return {"status": "error", "message": _("Product ID is required")}
 
@@ -47,8 +55,8 @@ def get_product_reviews(product_id):
                 "reviews": reviews
             }
         }
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        return _safe_error()
 
 @frappe.whitelist(allow_guest=True)
 def submit_review(product_id, customer_name, customer_email, rating, review_text, title=None):
@@ -56,6 +64,7 @@ def submit_review(product_id, customer_name, customer_email, rating, review_text
     Submits a new customer review for a product.
     """
     try:
+        throttle(10, 60)
         customer_name = (customer_name or "").strip()
         customer_email = (customer_email or "").strip().lower()
         review_text = (review_text or "").strip()
@@ -83,20 +92,20 @@ def submit_review(product_id, customer_name, customer_email, rating, review_text
             "customer_name": customer_name,
             "customer_email": customer_email,
             "rating": rating,
-            "title": title or "",
-            "review_text": review_text,
+            "title": (title or "").strip()[:140],
+            "review_text": frappe.utils.escape_html(review_text)[:2000],
             "is_verified_buyer": is_verified,
-            "status": "Approved"  # Auto-approve (or set to Pending if strict moderation desired)
+            "status": "Pending"  # Moderation required
         })
         review.insert(ignore_permissions=True)
         frappe.db.commit()
 
         return {
             "status": "success",
-            "message": _("Thank you! Your review has been submitted."),
+            "message": _("Thank you! Your review has been submitted and is pending moderation."),
             "review_id": review.name
         }
-    except Exception as e:
-        frappe.log_error("submit_review error", str(e))
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="submit_review error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 

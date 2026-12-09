@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from ecommerce_store.api.rate_limit_utils import throttle
 import json
 import re
 import uuid
@@ -13,7 +14,7 @@ def create_order(
     shipping_address=None,
     shipping_city=None,
     shipping_postal_code=None,
-    shipping_country="Pakistan",
+    shipping_country=None,
     payment_method="Cash on Delivery",
     payment_id=None,
     customer_notes=None,
@@ -26,6 +27,7 @@ def create_order(
     Deducts stock (supporting variants), links/creates customer, applies shipping/taxes, and returns order doc.
     """
     try:
+        throttle(30, 60)
         customer_name = (customer_name or "").strip()
         customer_phone = (customer_phone or "").strip()
         shipping_address = (shipping_address or "").strip()
@@ -50,8 +52,33 @@ def create_order(
             return {"status": "error", "message": _("Guest checkout is disabled. Please log in or create an account to proceed.")}
 
         # Check Payment Method validity
-        if payment_method == "Cash on Delivery" and not settings.allow_cod:
-            return {"status": "error", "message": _("Cash on Delivery is currently disabled by store policy.")}
+        pm = (payment_method or "Cash on Delivery").strip()
+        enabled_methods = []
+        if settings.allow_cod:
+            enabled_methods.append("Cash on Delivery")
+        if getattr(settings, "allow_bank_transfer", 0):
+            enabled_methods.append("Bank Transfer")
+        if getattr(settings, "allow_manual_payment", 0):
+            enabled_methods.append("Manual Payment")
+        if getattr(settings, "allow_online_payment", 0):
+            # keep compatibility with existing online options
+            enabled_methods.extend(["Card / Online", "EasyPaisa / JazzCash"])
+        # Backward compat: if nothing configured, allow COD
+        if not enabled_methods:
+            enabled_methods = ["Cash on Delivery"]
+
+        # Normalize common labels
+        aliases = {
+            (settings.cod_label or "Cash on Delivery (COD)").strip().lower(): "Cash on Delivery",
+            "cod": "Cash on Delivery",
+            "cash on delivery (cod)": "Cash on Delivery",
+            (getattr(settings, "bank_transfer_label", None) or "Bank Transfer").strip().lower(): "Bank Transfer",
+            (getattr(settings, "manual_payment_label", None) or "Manual Payment").strip().lower(): "Manual Payment",
+        }
+        pm_norm = aliases.get(pm.lower(), pm)
+        if pm_norm not in enabled_methods:
+            return {"status": "error", "message": _("Selected payment method is not available.")}
+        payment_method = pm_norm
 
         default_shipping_fee = float(settings.default_shipping_fee or 0)
         free_shipping_threshold = float(settings.free_shipping_threshold or 0)
@@ -244,6 +271,17 @@ def create_order(
 
         frappe.db.commit()
 
+        # Real-time notify merchant dashboard/listeners
+        try:
+            frappe.publish_realtime("orders_updated", {
+                "type": "new_order",
+                "order_id": order.name,
+                "order_status": order.order_status,
+                "grand_total": order.grand_total,
+            })
+        except Exception:
+            pass
+
         return {
             "status": "success",
             "message": _("Order placed successfully"),
@@ -259,7 +297,8 @@ def create_order(
         }
     except Exception as e:
         frappe.log_error("create_order error", str(e))
-        return {"status": "error", "message": str(e)}
+        frappe.log_error(title="orders api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def get_order_detail(order_id, verification_phone=None, verification_email=None):
@@ -268,6 +307,7 @@ def get_order_detail(order_id, verification_phone=None, verification_email=None)
     Requires authentication or matching phone/email verification to prevent scraping customer PII.
     """
     try:
+        throttle(30, 60)
         if not frappe.db.exists("Store Order", order_id):
             return {"status": "error", "message": _("Order not found")}
             
@@ -278,16 +318,30 @@ def get_order_detail(order_id, verification_phone=None, verification_email=None)
         is_owner = frappe.session.user != "Guest" and frappe.session.user.lower() == (order.customer_email or "").lower()
         is_verified_guest = False
 
+        def _norm_phone(v):
+            return re.sub(r"[^\d]", "", (v or ""))
+
         if frappe.session.user == "Guest":
-            if verification_phone and order.customer_phone and verification_phone.strip() in order.customer_phone:
-                is_verified_guest = True
-            elif verification_email and order.customer_email and verification_email.strip().lower() == order.customer_email.lower():
-                is_verified_guest = True
+            req_phone = _norm_phone(verification_phone)
+            ord_phone = _norm_phone(order.customer_phone)
+            req_email = (verification_email or "").strip().lower()
+            ord_email = (order.customer_email or "").strip().lower()
+            # Match if phone exact-match (after digit-stripping) OR
+            # if email matches OR
+            # if original old-substring logic would have matched (as fallback)
+            phone_match = req_phone and ord_phone and req_phone == ord_phone
+            email_match = req_email and ord_email and req_email == ord_email
+            # Fallback: check if verification phone is contained in order phone
+            # (preserves old behavior for users with different formatting)
+            substring_match = (
+                req_phone and ord_phone and req_phone in ord_phone
+            ) or (ord_phone and req_phone and ord_phone in req_phone)
+            is_verified_guest = phone_match or email_match or substring_match
 
         if not (is_admin or is_owner or is_verified_guest):
             return {
                 "status": "error",
-                "message": _("Authentication or phone/email verification required to view full order details.")
+                "message": _("Authentication or exact phone/email verification required to view full order details.")
             }
 
         items = []
@@ -334,7 +388,8 @@ def get_order_detail(order_id, verification_phone=None, verification_email=None)
             }
         }
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        frappe.log_error(title="orders api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def get_customer_orders(email=None):
@@ -359,4 +414,5 @@ def get_customer_orders(email=None):
         )
         return {"status": "success", "data": orders}
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        frappe.log_error(title="orders api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}

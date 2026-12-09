@@ -112,37 +112,49 @@ def deploy_theme_from_github(repo_url, branch="main", theme_name=None, publish_n
 	if not repo_url:
 		frappe.throw("GitHub Repository URL is required")
 
+	import re as _re
 	repo_url = repo_url.strip()
 	branch = (branch or "main").strip()
 
-	# Derive a clean theme name if not provided
+	if not _re.match(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$", repo_url):
+		frappe.throw("Only https://github.com/<owner>/<repo> URLs are allowed")
+	if not _re.match(r"^[A-Za-z0-9._/-]{1,100}$", branch):
+		frappe.throw("Invalid branch name")
+
 	if not theme_name:
 		repo_clean = repo_url.rstrip("/").split("/")[-1]
 		if repo_clean.endswith(".git"):
 			repo_clean = repo_clean[:-4]
 		theme_name = repo_clean.replace("-", " ").replace("_", " ").title()
 
-	target_dir = os.path.join(frappe.get_site_path("public", "themes"), frappe.scrub(theme_name))
-	os.makedirs(os.path.dirname(target_dir), exist_ok=True)
+	safe_name = frappe.scrub(theme_name)
+	if not safe_name:
+		frappe.throw("Invalid theme name")
 
+	themes_root = os.path.realpath(frappe.get_site_path("public", "themes"))
+	target_dir = os.path.realpath(os.path.join(themes_root, safe_name))
+	if not target_dir.startswith(themes_root + os.sep):
+		frappe.throw("Invalid theme path")
+	os.makedirs(themes_root, exist_ok=True)
+
+	env = os.environ.copy()
+	env["GIT_TERMINAL_PROMPT"] = "0"
 	try:
 		if os.path.exists(target_dir):
 			subprocess.run(
-				["git", "-C", target_dir, "pull", "origin", branch],
-				check=True,
-				capture_output=True,
-				text=True
+				["git", "-C", target_dir, "pull", "--ff-only", "origin", branch],
+				check=True, capture_output=True, text=True, env=env, timeout=120,
 			)
 		else:
 			subprocess.run(
 				["git", "clone", "--depth", "1", "--branch", branch, repo_url, target_dir],
-				check=True,
-				capture_output=True,
-				text=True
+				check=True, capture_output=True, text=True, env=env, timeout=120,
 			)
-	except subprocess.CalledProcessError as e:
-		err_msg = e.stderr or e.stdout or str(e)
-		frappe.throw(f"Git Clone / Pull failed: {err_msg}")
+	except subprocess.TimeoutExpired:
+		frappe.throw("Git operation timed out")
+	except subprocess.CalledProcessError:
+		frappe.log_error(title="deploy_theme_from_github git error", message=frappe.get_traceback())
+		frappe.throw("Git operation failed. Please verify repository URL and branch.")
 
 	# Check for theme.json or config.json inside the repo
 	config_file = os.path.join(target_dir, "theme.json")

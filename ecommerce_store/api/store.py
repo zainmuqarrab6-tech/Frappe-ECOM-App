@@ -12,21 +12,29 @@ def get_store_settings():
         return {
             "status": "success",
             "data": {
-                "store_name": settings.store_name or "My E-Commerce Store",
+                "store_name": settings.store_name or "",
                 "store_email": settings.store_email or "",
                 "store_phone": settings.store_phone or "",
-                "currency": settings.currency or "PKR",
-                "currency_symbol": settings.currency_symbol or "Rs.",
+                "currency": settings.currency or "",
+                "currency_symbol": settings.currency_symbol or "",
                 "default_shipping_fee": float(settings.default_shipping_fee or 0),
                 "free_shipping_threshold": float(settings.free_shipping_threshold or 0),
                 "tax_percentage": float(settings.tax_percentage or 0),
                 "allow_guest_checkout": bool(settings.allow_guest_checkout),
                 "allow_cod": bool(settings.allow_cod),
+                "cod_label": settings.cod_label or "Cash on Delivery (COD)",
+                "allow_bank_transfer": bool(getattr(settings, "allow_bank_transfer", 0)),
+                "bank_transfer_label": getattr(settings, "bank_transfer_label", None) or "Bank Transfer",
+                "bank_deposit_instructions": getattr(settings, "bank_deposit_instructions", None) or "",
+                "allow_manual_payment": bool(getattr(settings, "allow_manual_payment", 0)),
+                "manual_payment_label": getattr(settings, "manual_payment_label", None) or "Manual Payment",
+                "manual_payment_instructions": getattr(settings, "manual_payment_instructions", None) or "",
                 "allow_online_payment": bool(settings.allow_online_payment)
             }
         }
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist()
 def get_shopify_dashboard_data():
@@ -34,9 +42,14 @@ def get_shopify_dashboard_data():
     Returns real-time Shopify-style store metrics, action items, and recent orders.
     """
     try:
+        if frappe.session.user == "Guest":
+            frappe.throw(_("Authentication required."), frappe.PermissionError)
+        roles = frappe.get_roles()
+        if "System Manager" not in roles and "Store Administrator" not in roles and frappe.session.user != "Administrator":
+            frappe.throw(_("Unauthorized: Administrator permissions required."), frappe.PermissionError)
         settings = frappe.get_single("Store Settings")
-        currency_symbol = settings.currency_symbol or "Rs."
-        currency = settings.currency or "PKR"
+        currency_symbol = settings.currency_symbol or ""
+        currency = settings.currency or ""
 
         # Sales & Orders count (non-cancelled)
         sales_data = frappe.db.sql("""
@@ -71,7 +84,7 @@ def get_shopify_dashboard_data():
         return {
             "status": "success",
             "data": {
-                "store_name": settings.store_name or "ProStore Ecommerce",
+                "store_name": settings.store_name or "",
                 "currency_symbol": currency_symbol,
                 "currency": currency,
                 "total_sales": total_sales,
@@ -83,9 +96,9 @@ def get_shopify_dashboard_data():
                 "recent_orders": recent_orders
             }
         }
-    except Exception as e:
-        frappe.log_error("get_shopify_dashboard_data error", str(e))
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="get_shopify_dashboard_data error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def check_health():
@@ -97,3 +110,20 @@ def check_health():
         "message": "Ecommerce Store API is up and running smoothly!",
         "version": "1.0.0"
     }
+
+
+def publish_store_event(doc, method=None):
+    """Emit realtime events on Store DocType changes so Desk & frontends stay live."""
+    try:
+        dt = getattr(doc, "doctype", "")
+        name = getattr(doc, "name", "")
+        payload = {"doctype": dt, "name": name, "action": method or "update"}
+        frappe.publish_realtime("ecommerce_store_updated", payload, after_commit=True)
+        if dt == "Store Order":
+            frappe.publish_realtime("orders_updated", payload, after_commit=True)
+        elif dt in ("Product", "Product Category", "Store Coupon", "Product Review", "Store Customer"):
+            frappe.publish_realtime("catalog_updated", payload, after_commit=True)
+        elif dt in ("Store Settings", "Store Theme Settings"):
+            frappe.publish_realtime("settings_updated", payload, after_commit=True)
+    except Exception:
+        pass

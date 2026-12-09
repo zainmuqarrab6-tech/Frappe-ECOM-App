@@ -14,6 +14,7 @@
   "sec_media",
   "primary_image",
   "images",
+  "collection",
   "sec_pricing",
   "price",
   "compare_at_price",
@@ -94,6 +95,13 @@
    "fieldtype": "Table",
    "label": "Gallery Images",
    "options": "Product Image Item"
+  },
+  {
+   "fieldname": "collection",
+   "fieldtype": "Link",
+   "label": "Collection",
+   "options": "Product Collection",
+   "description": "Optional collection organization (like Shopify collections)"
   },
   {
    "fieldname": "sec_pricing",

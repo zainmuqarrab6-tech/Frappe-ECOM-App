@@ -90,7 +90,7 @@
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Payment Method",
-   "options": "Cash on Delivery\nBank Transfer\nCard / Online\nEasyPaisa / JazzCash",
+   "options": "Cash on Delivery\nBank Transfer\nManual Payment\nCard / Online\nEasyPaisa / JazzCash",
    "reqd": 1
   },
   {

@@ -1,7 +1,14 @@
 import frappe
 from frappe import _
+from ecommerce_store.api.rate_limit_utils import throttle
 import uuid
 from frappe.utils import today
+
+GENERIC_ERROR = _("An unexpected error occurred. Please try again.")
+
+def _safe_error(context="cart api error"):
+    frappe.log_error(title=context, message=frappe.get_traceback())
+    return {"status": "error", "message": GENERIC_ERROR}
 
 def _recalculate_cart(cart):
     subtotal = 0.0
@@ -43,6 +50,7 @@ def get_cart(cart_id):
     """
     Returns the current cart details by cart_id.
     """
+    throttle(120, 60)
     if not cart_id:
         return {"status": "error", "message": _("Cart ID is required")}
         
@@ -96,6 +104,7 @@ def add_to_cart(cart_id=None, product_id=None, quantity=1, attributes_summary=No
     If cart_id is missing, creates a new one.
     """
     try:
+        throttle(60, 60)
         quantity = max(1, int(quantity))
         if not cart_id:
             cart_id = str(uuid.uuid4())
@@ -148,9 +157,8 @@ def add_to_cart(cart_id=None, product_id=None, quantity=1, attributes_summary=No
             
         _recalculate_cart(cart)
         return get_cart(cart_id)
-    except Exception as e:
-        frappe.log_error("add_to_cart error", str(e))
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        return _safe_error("add_to_cart error")
 
 @frappe.whitelist(allow_guest=True)
 def update_cart_item(cart_id, item_name, quantity):
@@ -158,6 +166,7 @@ def update_cart_item(cart_id, item_name, quantity):
     Updates the quantity of a specific cart item row or removes it if quantity <= 0.
     """
     try:
+        throttle(60, 60)
         quantity = int(quantity)
         if not frappe.db.exists("Store Cart", cart_id):
             return {"status": "error", "message": _("Cart not found")}
@@ -180,8 +189,8 @@ def update_cart_item(cart_id, item_name, quantity):
                     
         _recalculate_cart(cart)
         return get_cart(cart_id)
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        return _safe_error()
 
 @frappe.whitelist(allow_guest=True)
 def remove_from_cart(cart_id, item_name):
@@ -196,6 +205,7 @@ def clear_cart(cart_id):
     Clears all items in the cart.
     """
     try:
+        throttle(60, 60)
         if frappe.db.exists("Store Cart", cart_id):
             cart = frappe.get_doc("Store Cart", cart_id)
             cart.items = []
@@ -205,8 +215,8 @@ def clear_cart(cart_id):
             cart.total = 0
             cart.save(ignore_permissions=True)
         return get_cart(cart_id)
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        return _safe_error()
 
 @frappe.whitelist(allow_guest=True)
 def apply_coupon(cart_id, coupon_code):
@@ -214,6 +224,7 @@ def apply_coupon(cart_id, coupon_code):
     Applies a valid coupon to the cart.
     """
     try:
+        throttle(30, 60)
         if not frappe.db.exists("Store Cart", cart_id):
             return {"status": "error", "message": _("Cart not found")}
             
@@ -245,5 +256,5 @@ def apply_coupon(cart_id, coupon_code):
         cart.coupon_code = coupon.coupon_code
         _recalculate_cart(cart)
         return get_cart(cart_id)
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        return _safe_error()

@@ -1,6 +1,9 @@
 import frappe
 from frappe import _
 from frappe.utils.password import update_password
+from ecommerce_store.api.rate_limit_utils import throttle
+
+GENERIC_ERROR = _("An unexpected error occurred. Please try again.")
 
 @frappe.whitelist(allow_guest=True)
 def register_customer(customer_name, email, password, phone=None):
@@ -9,6 +12,7 @@ def register_customer(customer_name, email, password, phone=None):
     Creates Frappe User + Store Customer record.
     """
     try:
+        throttle(10, 3600)
         if not email or not password or not customer_name:
             return {"status": "error", "message": _("Name, email and password are required")}
 
@@ -56,9 +60,9 @@ def register_customer(customer_name, email, password, phone=None):
                 "phone": customer.phone
             }
         }
-    except Exception as e:
-        frappe.log_error("register_customer error", str(e))
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="register_customer error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def login_customer(usr, pwd):
@@ -67,6 +71,7 @@ def login_customer(usr, pwd):
     Returns customer details upon success.
     """
     try:
+        throttle(15, 60)
         login_manager = frappe.auth.LoginManager()
         login_manager.authenticate(user=usr, pwd=pwd)
         login_manager.post_login()
@@ -91,8 +96,9 @@ def login_customer(usr, pwd):
         }
     except frappe.AuthenticationError:
         return {"status": "error", "message": _("Incorrect email or password")}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def get_customer_profile(email=None):
@@ -129,8 +135,9 @@ def get_customer_profile(email=None):
 
         cust["addresses"] = addresses
         return {"status": "success", "data": cust}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 @frappe.whitelist(allow_guest=True)
 def save_customer_address(
@@ -141,7 +148,7 @@ def save_customer_address(
     address_line2=None,
     state=None,
     postal_code=None,
-    country="Pakistan",
+    country=None,
     phone=None,
     is_default=0,
     **kwargs
@@ -175,7 +182,7 @@ def save_customer_address(
             "city": city,
             "state": state or "",
             "postal_code": postal_code or "",
-            "country": country or "Pakistan",
+            "country": country or (frappe.db.get_single_value("Store Settings","default_country") or ""),
             "phone": phone or "",
             "is_default": int(is_default or 0)
         })
@@ -183,6 +190,7 @@ def save_customer_address(
         frappe.db.commit()
 
         return {"status": "success", "message": _("Address saved successfully"), "address_id": addr.name}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 

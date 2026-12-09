@@ -45,6 +45,10 @@
   "sec_payment_methods",
   "allow_cod",
   "cod_label",
+  "allow_bank_transfer",
+  "bank_transfer_label",
+  "allow_manual_payment",
+  "manual_payment_label",
   "allow_online_payment",
   "col_payment_gw",
   "payment_gateway",
@@ -57,6 +61,7 @@
   "sec_payment_capture",
   "payment_capture_method",
   "bank_deposit_instructions",
+  "manual_payment_instructions",
   "tab_checkout",
   "sec_checkout_contact",
   "checkout_contact_method",
@@ -427,6 +432,30 @@
    "fieldname": "cod_label",
    "fieldtype": "Data",
    "label": "COD Display Label"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_bank_transfer",
+   "fieldtype": "Check",
+   "label": "Enable Bank Transfer"
+  },
+  {
+   "default": "Bank Transfer",
+   "fieldname": "bank_transfer_label",
+   "fieldtype": "Data",
+   "label": "Bank Transfer Display Label"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_manual_payment",
+   "fieldtype": "Check",
+   "label": "Enable Manual Payment"
+  },
+  {
+   "default": "Manual Payment",
+   "fieldname": "manual_payment_label",
+   "fieldtype": "Data",
+   "label": "Manual Payment Display Label"
   },
   {
    "default": "1",
@@ -1143,7 +1172,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "default": "English (Default)\nUrdu (\u0627\u0631\u062f\u0648)\nArabic (\u0627\u0644\u0639\u0631\u0628\u064a\u0629)",
+   "default": "English (Default)\nUrdu (اردو)\nArabic (العربية)",
    "fieldname": "supported_languages",
    "fieldtype": "Small Text",
    "label": "Published Languages"
@@ -1262,6 +1291,12 @@
    "fieldname": "legal_notice",
    "fieldtype": "Text Editor",
    "label": "Legal Notice & Business Details"
+  },
+  {
+   "default": "Pay manually (details will be shared by store)",
+   "fieldname": "manual_payment_instructions",
+   "fieldtype": "Small Text",
+   "label": "Manual Payment Instructions"
   }
  ],
  "grid_page_length": 50,

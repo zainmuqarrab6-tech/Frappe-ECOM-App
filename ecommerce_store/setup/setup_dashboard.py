@@ -414,50 +414,109 @@ def setup_shopify_dashboard():
 """
 
     js = """
-frappe.call({
-    method: "ecommerce_store.api.store.get_shopify_dashboard_data",
-    callback: function(r) {
-        if (r.message && r.message.status === "success") {
-            let d = r.message.data;
-            if (root_element) {
-                let nameEl = root_element.querySelector("#shp-store-name");
-                if (nameEl) nameEl.textContent = d.store_name;
+(function() {
+    let inFlight = false;
 
-                let salesEl = root_element.querySelector("#shp-total-sales");
-                if (salesEl) salesEl.textContent = d.currency_symbol + " " + d.total_sales.toLocaleString('en-US', {minimumFractionDigits: 2});
+    function loadOverview() {
+        if (!root_element || !root_element.isConnected) return;
+        if (inFlight) return;
+        inFlight = true;
 
-                let ordersEl = root_element.querySelector("#shp-total-orders");
-                if (ordersEl) ordersEl.textContent = d.total_orders;
+        frappe.call({
+            method: "ecommerce_store.api.store.get_shopify_dashboard_data",
+            callback: function(r) {
+                inFlight = false;
+                if (!root_element || !root_element.isConnected) return;
+                if (r.message && r.message.status === "success") {
+                    let d = r.message.data;
+                    let nameEl = root_element.querySelector("#shp-store-name");
+                    if (nameEl) nameEl.textContent = d.store_name;
 
-                let pendingEl = root_element.querySelector("#shp-pending-orders");
-                if (pendingEl) pendingEl.textContent = d.pending_orders;
+                    let salesEl = root_element.querySelector("#shp-total-sales");
+                    if (salesEl) salesEl.textContent = (d.currency_symbol || "") + " " + Number(d.total_sales || 0).toLocaleString('en-US', {minimumFractionDigits: 2});
 
-                let prodEl = root_element.querySelector("#shp-active-products");
-                if (prodEl) prodEl.textContent = d.active_products;
+                    let ordersEl = root_element.querySelector("#shp-total-orders");
+                    if (ordersEl) ordersEl.textContent = d.total_orders;
 
-                let custEl = root_element.querySelector("#shp-total-customers");
-                if (custEl) custEl.textContent = d.total_customers;
+                    let pendingEl = root_element.querySelector("#shp-pending-orders");
+                    if (pendingEl) pendingEl.textContent = d.pending_orders;
 
-                let banner = root_element.querySelector("#shp-action-banner");
-                if (banner) {
-                    if (d.pending_orders > 0) {
-                        banner.style.display = "flex";
-                        root_element.querySelector("#shp-action-title").textContent = d.pending_orders + " Orders Need Fulfillment";
-                        root_element.querySelector("#shp-action-desc").textContent = "You have " + d.pending_orders + " pending customer order(s) awaiting courier shipment.";
-                    } else if (d.low_stock_products > 0) {
-                        banner.style.display = "flex";
-                        root_element.querySelector("#shp-action-title").textContent = d.low_stock_products + " Products Low on Stock";
-                        root_element.querySelector("#shp-action-desc").textContent = "Inventory for some items has reached the reorder threshold.";
-                        root_element.querySelector("#shp-action-btn").href = "/app/product?stock_quantity=<=5";
-                        root_element.querySelector("#shp-action-btn").textContent = "Restock Items";
-                    } else {
-                        banner.style.display = "none";
+                    let prodEl = root_element.querySelector("#shp-active-products");
+                    if (prodEl) prodEl.textContent = d.active_products;
+
+                    let custEl = root_element.querySelector("#shp-total-customers");
+                    if (custEl) custEl.textContent = d.total_customers;
+
+                    let banner = root_element.querySelector("#shp-action-banner");
+                    let actionTitle = root_element.querySelector("#shp-action-title");
+                    let actionDesc = root_element.querySelector("#shp-action-desc");
+                    let actionBtn = root_element.querySelector("#shp-action-btn");
+                    if (banner) {
+                        if (d.pending_orders > 0) {
+                            banner.style.display = "flex";
+                            if (actionTitle) actionTitle.textContent = d.pending_orders + " Orders Need Fulfillment";
+                            if (actionDesc) actionDesc.textContent = "You have " + d.pending_orders + " pending customer order(s) awaiting courier shipment.";
+                            if (actionBtn) {
+                                actionBtn.href = "/app/store-order?order_status=Pending";
+                                actionBtn.textContent = "Fulfill Orders";
+                            }
+                        } else if (d.low_stock_products > 0) {
+                            banner.style.display = "flex";
+                            if (actionTitle) actionTitle.textContent = d.low_stock_products + " Products Low on Stock";
+                            if (actionDesc) actionDesc.textContent = "Inventory for some items has reached the reorder threshold.";
+                            if (actionBtn) {
+                                actionBtn.href = "/app/product?stock_quantity=<=5";
+                                actionBtn.textContent = "Restock Items";
+                            }
+                        } else {
+                            banner.style.display = "none";
+                        }
                     }
                 }
+            },
+            error: function() {
+                inFlight = false;
             }
-        }
+        });
     }
-});
+
+    window.__ec_refresh_shopify_overview = loadOverview;
+
+    if (window.__ecOverviewTimer) {
+        clearInterval(window.__ecOverviewTimer);
+    }
+    if (root_element && root_element.__ecTimer) {
+        clearInterval(root_element.__ecTimer);
+    }
+
+    loadOverview();
+
+    if (window.frappe && frappe.realtime && !window.__ecOverviewRealtimeBound) {
+        window.__ecOverviewRealtimeBound = true;
+        ["ecommerce_store_updated", "orders_updated", "catalog_updated", "settings_updated", "list_update"].forEach(function(evt) {
+            try {
+                frappe.realtime.on(evt, function() {
+                    if (typeof window.__ec_refresh_shopify_overview === "function") {
+                        window.__ec_refresh_shopify_overview();
+                    }
+                });
+            } catch (e) {}
+        });
+    }
+
+    let timer = setInterval(function() {
+        if (!root_element || !root_element.isConnected) {
+            clearInterval(timer);
+            return;
+        }
+        if (document.visibilityState === "visible") {
+            loadOverview();
+        }
+    }, 4000);
+
+    window.__ecOverviewTimer = timer;
+    if (root_element) root_element.__ecTimer = timer;
+})();
 """
 
     if not frappe.db.exists("Custom HTML Block", block_name):

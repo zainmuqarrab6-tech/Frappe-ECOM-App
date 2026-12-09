@@ -62,7 +62,7 @@ def get_store_design():
         # 5. Packaged Response
         design_data = {
             "brand": {
-                "store_name": store_settings.store_name or "My E-Commerce Store",
+                "store_name": store_settings.store_name or "",
                 "tagline": theme.store_tagline or "",
                 "logo": theme.store_logo,
                 "logo_url": frappe.utils.get_url(theme.store_logo) if theme.store_logo else None,
@@ -96,8 +96,8 @@ def get_store_design():
                 }
             },
             "commerce_config": {
-                "currency": store_settings.currency or "PKR",
-                "currency_symbol": store_settings.currency_symbol or "Rs.",
+                "currency": store_settings.currency or "",
+                "currency_symbol": store_settings.currency_symbol or "",
                 "default_shipping_fee": float(store_settings.default_shipping_fee or 0),
                 "free_shipping_threshold": float(store_settings.free_shipping_threshold or 0),
                 "allow_cod": bool(store_settings.allow_cod),
@@ -122,8 +122,10 @@ def save_theme_editor_data(data):
     Saves theme settings, banners, announcement bar, and layout updates
     coming directly from the Visual Theme Editor.
     """
-    if not frappe.has_permission("Store Theme Settings", "write"):
-        frappe.throw("Not permitted", frappe.PermissionError)
+    if frappe.session.user == "Guest":
+        frappe.throw(_("Authentication required."), frappe.PermissionError)
+    if not (frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles()):
+        frappe.throw(_("Not permitted"), frappe.PermissionError)
 
     if isinstance(data, str):
         data = json.loads(data)
@@ -152,14 +154,14 @@ def save_theme_editor_data(data):
     # Store branding & Tagline
     if "store_name" in data and data["store_name"]:
         store.store_name = data["store_name"]
-        store.save(ignore_permissions=True)
+        store.save()
     if "store_tagline" in data: theme.store_tagline = data["store_tagline"]
 
     # Footer
     if "footer_about_text" in data: theme.footer_about_text = data["footer_about_text"]
     if "social_whatsapp" in data: theme.social_whatsapp = data["social_whatsapp"]
 
-    theme.save(ignore_permissions=True)
+    theme.save()
 
     # Hero Banner update
     if "hero_banner" in data and isinstance(data["hero_banner"], dict):
@@ -178,7 +180,7 @@ def save_theme_editor_data(data):
         if "button_text" in hb: b_doc.button_text = hb["button_text"]
         if "button_link" in hb: b_doc.button_link = hb["button_link"]
         if "image" in hb and hb["image"]: b_doc.image = hb["image"]
-        b_doc.save(ignore_permissions=True)
+        b_doc.save()
 
     frappe.db.commit()
     return {"status": "success", "message": "Theme saved successfully!"}
@@ -205,6 +207,7 @@ def get_page(slug):
                 "meta_description": page.meta_description or ""
             }
         }
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    except Exception:
+        frappe.log_error(title="api error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
