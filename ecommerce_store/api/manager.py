@@ -690,16 +690,26 @@ def delete_order(order_id):
 
 
 @frappe.whitelist()
-def update_order_payment_status(order_id, payment_status):
-    """Updates payment status for an order."""
+def update_order_payment_status(order_id, payment_status, payment_method=None, payment_reference=None, payment_received_via=None, refund_account=None, refund_reference=None, refund_note=None):
+    """Updates payment status and payment/refund details for an order."""
     try:
         _check_admin_permission()
         if not frappe.db.exists("Store Order", order_id):
             return {"status": "error", "message": _("Order not found")}
-        valid = ["Unpaid", "Paid", "Failed", "Refunded"]
+        valid = ["Unpaid", "Pending", "Paid", "Failed", "Refunded"]
         if payment_status not in valid:
             return {"status": "error", "message": _("Invalid payment status: {0}").format(payment_status)}
-        frappe.db.set_value("Store Order", order_id, "payment_status", payment_status, update_modified=True)
+        doc = frappe.get_doc("Store Order", order_id)
+        doc.payment_status = payment_status
+        if payment_method is not None and hasattr(doc, 'payment_method'): doc.payment_method = payment_method
+        if payment_reference is not None and hasattr(doc, 'payment_reference'): doc.payment_reference = payment_reference
+        if payment_received_via is not None and hasattr(doc, 'payment_received_via'): doc.payment_received_via = payment_received_via
+        if refund_account is not None and hasattr(doc, 'refund_account'): doc.refund_account = refund_account
+        if refund_reference is not None and hasattr(doc, 'refund_reference'): doc.refund_reference = refund_reference
+        if refund_note is not None and hasattr(doc, 'refund_note'): doc.refund_note = refund_note
+        doc.flags.ignore_permissions = True
+        doc.save()
+        _log_activity('Order Payment Updated', 'Store Order', order_id, f'payment_status={payment_status} method={payment_method or doc.payment_method or ""}')
         frappe.db.commit()
         try:
             frappe.publish_realtime("orders_updated", {"type": "payment_updated", "order_id": order_id, "payment_status": payment_status})

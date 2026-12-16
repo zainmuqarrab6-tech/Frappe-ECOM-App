@@ -14,6 +14,11 @@
   "payment_status",
   "col_summary",
   "payment_method",
+  "payment_reference",
+  "payment_received_via",
+  "refund_account",
+  "refund_reference",
+  "refund_note",
   "payment_id",
   "sec_cust",
   "customer",
@@ -235,6 +240,31 @@
    "fieldname": "customer_notes",
    "fieldtype": "Small Text",
    "label": "Customer Order Notes"
+  },
+  {
+   "fieldname": "payment_reference",
+   "fieldtype": "Data",
+   "label": "Payment Reference"
+  },
+  {
+   "fieldname": "payment_received_via",
+   "fieldtype": "Data",
+   "label": "Payment Received Via"
+  },
+  {
+   "fieldname": "refund_account",
+   "fieldtype": "Data",
+   "label": "Refund Account"
+  },
+  {
+   "fieldname": "refund_reference",
+   "fieldtype": "Data",
+   "label": "Refund Reference"
+  },
+  {
+   "fieldname": "refund_note",
+   "fieldtype": "Small Text",
+   "label": "Refund Note"
   }
  ],
  "grid_page_length": 50,
