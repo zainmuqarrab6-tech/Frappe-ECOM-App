@@ -1498,7 +1498,7 @@ def set_store_user_roles(user, roles=None):
 def get_return_requests(limit=100):
     try:
         _check_admin_permission()
-        rows = frappe.get_all('Return Request', fields=['name','order','customer_name','reason','status','refund_status','refund_amount','restock','notes','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        rows = frappe.get_all('Return Request', fields=['name','order','customer_name','reason','status','refund_status','refund_amount','restock','restocked','notes','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
         return {'status':'success','data': rows}
     except Exception as e:
         return _safe_error(e, 'manager api error')
@@ -1521,13 +1521,41 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
         doc.refund_amount = float(refund_amount or 0)
         doc.restock = 1 if int(restock or 0) else 0
         doc.notes = notes or ''
+        # Auto-restock once when QC Passed and restock requested
+        if doc.restock and not int(doc.get('restocked') or 0) and doc.status in ('QC Passed', 'Refunded', 'Replaced', 'Closed'):
+            order_doc = frappe.get_doc('Store Order', order)
+            for item in (order_doc.items or []):
+                if item.product and frappe.db.exists('Store Product', item.product):
+                    p = frappe.get_doc('Store Product', item.product)
+                    old_stock = float(p.stock_quantity or 0)
+                    qty = float(item.quantity or 0)
+                    new_stock = old_stock + qty
+                    p.stock_quantity = new_stock
+                    p.save(ignore_permissions=True)
+                    try:
+                        frappe.get_doc({
+                            'doctype': 'Stock Adjustment',
+                            'product': item.product,
+                            'old_stock': old_stock,
+                            'new_stock': new_stock,
+                            'quantity_change': qty,
+                            'reason': f'RMA Restock ({doc.name or "new"})',
+                            'adjusted_by': frappe.session.user,
+                        }).insert(ignore_permissions=True)
+                    except Exception:
+                        pass
+            doc.restocked = 1
+
         doc.save(ignore_permissions=True)
 
-        # Sync order status for common cases
-        if doc.status in ('Requested','Approved','Received','QC Passed','QC Failed'):
-            frappe.db.set_value('Store Order', order, 'order_status', 'Returned' if doc.status in ('Received','QC Passed','QC Failed','Refunded','Replaced','Closed') else frappe.db.get_value('Store Order', order, 'order_status'))
-        if doc.status in ('Refunded','Replaced','Closed'):
-            frappe.db.set_value('Store Order', order, 'order_status', 'Returned')
+        # Sync order status / payment
+        if doc.status in ('Requested','Approved','Received','QC Passed','QC Failed','Refunded','Replaced','Closed','Rejected'):
+            if doc.status == 'Rejected':
+                pass
+            else:
+                frappe.db.set_value('Store Order', order, 'order_status', 'Returned')
+        if doc.refund_status == 'Refunded':
+            frappe.db.set_value('Store Order', order, 'payment_status', 'Refunded')
         frappe.db.commit()
         return {'status':'success','message':_('Return request saved'),'name':doc.name}
     except Exception as e:
