@@ -1739,6 +1739,25 @@ def delete_purchase_receipt(name):
         return _safe_error(e, 'manager api error')
 
 # ==========================================
+# ACTIVITY / TIMELINE
+# ==========================================
+
+@frappe.whitelist()
+def get_order_activity(order_id):
+    try:
+        _check_admin_permission()
+        if not order_id:
+            return {'status':'error','message':_('Order ID required')}
+        rows = []
+        try:
+            rows = frappe.get_all('Store Activity Log', filters={'reference_doctype':'Store Order','reference_name':order_id}, fields=['name','action','details','user','creation'], order_by='creation desc', limit_page_length=50)
+        except Exception:
+            rows = []
+        return {'status':'success','data': rows}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
 # SECURITY / HEALTH CHECKS
 # ==========================================
 
