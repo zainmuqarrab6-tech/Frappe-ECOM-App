@@ -1709,6 +1709,54 @@ def delete_purchase_receipt(name):
         return _safe_error(e, 'manager api error')
 
 # ==========================================
+# SECURITY / HEALTH CHECKS
+# ==========================================
+
+@frappe.whitelist()
+def get_security_checks():
+    try:
+        _check_admin_permission()
+        checks = []
+        settings = frappe.get_single('Store Settings')
+        # settings checks
+        if not (settings.store_name or '').strip():
+            checks.append({'level':'warning','title':'Store name missing','detail':'Set your store name in Settings.'})
+        else:
+            checks.append({'level':'ok','title':'Store name configured','detail':settings.store_name})
+        if not (settings.currency or '').strip():
+            checks.append({'level':'warning','title':'Currency missing','detail':'Set currency in Store Settings.'})
+        else:
+            checks.append({'level':'ok','title':'Currency configured','detail':f"{settings.currency} ({settings.currency_symbol or ''})"})
+        pay_methods = []
+        if getattr(settings,'allow_cod',0): pay_methods.append('COD')
+        if getattr(settings,'allow_bank_transfer',0): pay_methods.append('Bank Transfer')
+        if getattr(settings,'allow_manual_payment',0): pay_methods.append('Manual Payment')
+        if getattr(settings,'allow_online_payment',0): pay_methods.append('Online Payment')
+        if not pay_methods:
+            checks.append({'level':'warning','title':'No payment method enabled','detail':'Enable at least one payment method.'})
+        else:
+            checks.append({'level':'ok','title':'Payment methods enabled','detail':', '.join(pay_methods)})
+        if getattr(settings,'allow_guest_checkout',0):
+            checks.append({'level':'info','title':'Guest checkout enabled','detail':'Customers can checkout without login.'})
+        # users
+        admin_users = frappe.get_all('Has Role', filters={'role':['in',['System Manager','Store Administrator']]}, pluck='parent')
+        admin_users = len(set([u for u in admin_users if u not in ('Administrator','Guest')]))
+        checks.append({'level':'info','title':'Admin users','detail':f'{admin_users} user(s) have admin/store-admin role.'})
+        # errors
+        err_24h = frappe.db.count('Error Log', filters={'creation': ['>=', frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)]})
+        if int(err_24h or 0) > 0:
+            checks.append({'level':'warning','title':'Runtime errors detected','detail':f'{int(err_24h)} error(s) in last 24 hours. Review Error Log.'})
+        else:
+            checks.append({'level':'ok','title':'No recent runtime errors','detail':'No errors in last 24 hours.'})
+        # https hint
+        host = frappe.local.site or ''
+        if host.endswith('.localhost') or host.startswith('localhost'):
+            checks.append({'level':'info','title':'Local/dev environment','detail':'Use HTTPS and production domain before go-live.'})
+        return {'status':'success','data': checks}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
 # MY ACCOUNT
 # ==========================================
 
