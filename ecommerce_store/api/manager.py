@@ -25,6 +25,20 @@ def _safe_error(err, context="api error"):
     frappe.log_error(title=context, message=frappe.get_traceback())
     return {"status": "error", "message": GENERIC_ERROR}
 
+def _log_activity(action, reference_doctype=None, reference_name=None, details=None):
+    try:
+        frappe.get_doc({
+            "doctype": "Store Activity Log",
+            "action": action,
+            "reference_doctype": reference_doctype,
+            "reference_name": reference_name,
+            "details": details,
+            "user": frappe.session.user,
+        }).insert(ignore_permissions=True)
+    except Exception:
+        pass
+
+
 
 def _is_allowed_frontend_url(url):
     """Allow only configured or local development frontend origins."""
@@ -1556,6 +1570,7 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
                 frappe.db.set_value('Store Order', order, 'order_status', 'Returned')
         if doc.refund_status == 'Refunded':
             frappe.db.set_value('Store Order', order, 'payment_status', 'Refunded')
+        _log_activity('Return Request Saved', 'Return Request', doc.name, f'order={doc.order} status={doc.status} refund={doc.refund_status}')
         frappe.db.commit()
         return {'status':'success','message':_('Return request saved'),'name':doc.name}
     except Exception as e:
@@ -1585,11 +1600,17 @@ def get_dashboard_insights():
         _check_admin_permission()
         recent_errors = frappe.get_all('Error Log', fields=['name','method','creation'], order_by='creation desc', limit_page_length=5)
         error_count_24h = frappe.db.count('Error Log', filters={'creation': ['>=', frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)]})
+        recent_activity = []
+        try:
+            recent_activity = frappe.get_all('Store Activity Log', fields=['name','action','reference_doctype','reference_name','details','user','creation'], order_by='creation desc', limit_page_length=8)
+        except Exception:
+            recent_activity = []
         return {'status':'success','data':{
             'recent_errors': recent_errors,
             'error_count_24h': int(error_count_24h or 0),
             'site': frappe.local.site,
             'frappe_version': getattr(frappe, '__version__', ''),
+            'recent_activity': recent_activity,
         }}
     except Exception as e:
         return _safe_error(e, 'manager api error')
@@ -1658,6 +1679,7 @@ def save_purchase_receipt(name=None, supplier=None, product=None, quantity=1, co
             doc.received_by = frappe.session.user
 
         doc.save(ignore_permissions=True)
+        _log_activity('Purchase Receipt Saved', 'Purchase Receipt', doc.name, f'product={doc.product} qty={doc.quantity} status={doc.status}')
         frappe.db.commit()
         return {'status':'success','message':_('Purchase receipt saved'),'name':doc.name}
     except Exception as e:
