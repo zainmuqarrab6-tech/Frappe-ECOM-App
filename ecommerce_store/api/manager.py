@@ -1595,6 +1595,89 @@ def get_dashboard_insights():
         return _safe_error(e, 'manager api error')
 
 # ==========================================
+# PURCHASE RECEIPTS
+# ==========================================
+
+@frappe.whitelist()
+def get_purchase_receipts(limit=100):
+    try:
+        _check_admin_permission()
+        rows = frappe.get_all('Purchase Receipt', fields=['name','supplier','product','product_title','quantity','cost_price','status','notes','received_by','restocked','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        return {'status':'success','data': rows}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def save_purchase_receipt(name=None, supplier=None, product=None, quantity=1, cost_price=0, status='Draft', notes=None):
+    try:
+        _check_admin_permission()
+        if not product or not frappe.db.exists('Store Product', product):
+            return {'status':'error','message':_('Valid product is required')}
+        if supplier and not frappe.db.exists('Supplier', supplier):
+            return {'status':'error','message':_('Supplier not found')}
+        qty = float(quantity or 0)
+        if qty <= 0:
+            return {'status':'error','message':_('Quantity must be greater than 0')}
+
+        if name and frappe.db.exists('Purchase Receipt', name):
+            doc = frappe.get_doc('Purchase Receipt', name)
+        else:
+            doc = frappe.new_doc('Purchase Receipt')
+
+        doc.supplier = supplier or None
+        doc.product = product
+        doc.product_title = frappe.db.get_value('Store Product', product, 'title') or product
+        doc.quantity = qty
+        doc.cost_price = float(cost_price or 0)
+        doc.status = status or 'Draft'
+        doc.notes = notes or ''
+
+        # Receive stock once
+        if doc.status == 'Received' and not int(doc.get('restocked') or 0):
+            p = frappe.get_doc('Store Product', product)
+            old_stock = float(p.stock_quantity or 0)
+            new_stock = old_stock + qty
+            p.stock_quantity = new_stock
+            # update cost price if provided
+            if float(cost_price or 0) > 0 and hasattr(p, 'cost_price'):
+                p.cost_price = float(cost_price or 0)
+            p.save(ignore_permissions=True)
+            try:
+                frappe.get_doc({
+                    'doctype': 'Stock Adjustment',
+                    'product': product,
+                    'old_stock': old_stock,
+                    'new_stock': new_stock,
+                    'quantity_change': qty,
+                    'reason': f'Purchase Receipt ({supplier or "Supplier"})',
+                    'adjusted_by': frappe.session.user,
+                }).insert(ignore_permissions=True)
+            except Exception:
+                pass
+            doc.restocked = 1
+            doc.received_by = frappe.session.user
+
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Purchase receipt saved'),'name':doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def delete_purchase_receipt(name):
+    try:
+        _check_admin_permission()
+        if not name or not frappe.db.exists('Purchase Receipt', name):
+            return {'status':'error','message':_('Purchase receipt not found')}
+        frappe.delete_doc('Purchase Receipt', name, ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Purchase receipt deleted')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
 # MY ACCOUNT
 # ==========================================
 

@@ -1,0 +1,30 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "naming_series:",
+ "creation": "2026-12-16 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["naming_series","supplier","product","product_title","quantity","cost_price","status","notes","received_by","restocked"],
+ "fields": [
+  {"default":"PR-.YYYY.-.#####","fieldname":"naming_series","fieldtype":"Select","hidden":1,"label":"Series","options":"PR-.YYYY.-.#####"},
+  {"fieldname":"supplier","fieldtype":"Link","label":"Supplier","options":"Supplier"},
+  {"fieldname":"product","fieldtype":"Link","in_list_view":1,"label":"Product","options":"Store Product","reqd":1},
+  {"fieldname":"product_title","fieldtype":"Data","label":"Product Title","read_only":1},
+  {"default":"1","fieldname":"quantity","fieldtype":"Float","in_list_view":1,"label":"Quantity","reqd":1},
+  {"default":"0","fieldname":"cost_price","fieldtype":"Currency","label":"Cost Price"},
+  {"default":"Draft","fieldname":"status","fieldtype":"Select","in_list_view":1,"label":"Status","options":"Draft\nReceived\nCancelled"},
+  {"fieldname":"notes","fieldtype":"Small Text","label":"Notes"},
+  {"fieldname":"received_by","fieldtype":"Link","label":"Received By","options":"User","read_only":1},
+  {"default":"0","fieldname":"restocked","fieldtype":"Check","label":"Restocked","read_only":1}
+ ],
+ "module": "Ecommerce Store",
+ "name": "Purchase Receipt",
+ "permissions": [
+  {"create":1,"delete":1,"read":1,"write":1,"role":"System Manager"},
+  {"create":1,"delete":1,"read":1,"write":1,"role":"Store Administrator"}
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
