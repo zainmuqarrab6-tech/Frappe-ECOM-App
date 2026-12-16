@@ -36,6 +36,25 @@ def get_store_settings():
         frappe.log_error(title="api error", message=frappe.get_traceback())
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def track_visit(path=None, referrer=None, visitor_key=None):
+    '''Record a storefront visit (public, lightweight).'''
+    try:
+        ua = (frappe.get_request_header('User-Agent') or '')[:300]
+        frappe.get_doc({
+            "doctype": "Store Visit",
+            "path": (path or "/")[:200],
+            "referrer": (referrer or "")[:200],
+            "user_agent": ua,
+            "visitor_key": (visitor_key or "")[:100],
+        }).insert(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success"}
+    except Exception:
+        # Never break storefront for analytics
+        return {"status": "ok"}
+
+
 @frappe.whitelist()
 def get_shopify_dashboard_data():
     """

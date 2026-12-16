@@ -1605,12 +1605,21 @@ def get_dashboard_insights():
             recent_activity = frappe.get_all('Store Activity Log', fields=['name','action','reference_doctype','reference_name','details','user','creation'], order_by='creation desc', limit_page_length=8)
         except Exception:
             recent_activity = []
+
+        visit_stats = {'total': 0, 'today': 0, 'last_24h': 0}
+        try:
+            visit_stats['total'] = int(frappe.db.count('Store Visit') or 0)
+            visit_stats['today'] = int(frappe.db.count('Store Visit', filters={'creation': ['>=', frappe.utils.today()]}) or 0)
+            visit_stats['last_24h'] = int(frappe.db.count('Store Visit', filters={'creation': ['>=', frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)]}) or 0)
+        except Exception:
+            pass
         return {'status':'success','data':{
             'recent_errors': recent_errors,
             'error_count_24h': int(error_count_24h or 0),
             'site': frappe.local.site,
             'frappe_version': getattr(frappe, '__version__', ''),
             'recent_activity': recent_activity,
+            'visit_stats': visit_stats,
         }}
     except Exception as e:
         return _safe_error(e, 'manager api error')
