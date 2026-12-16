@@ -1,0 +1,29 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "naming_series:",
+ "creation": "2026-12-16 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["naming_series","order","customer_name","reason","status","refund_status","refund_amount","restock","notes"],
+ "fields": [
+  {"default":"RMA-.YYYY.-.#####","fieldname":"naming_series","fieldtype":"Select","hidden":1,"label":"Series","options":"RMA-.YYYY.-.#####"},
+  {"fieldname":"order","fieldtype":"Link","in_list_view":1,"label":"Order","options":"Store Order","reqd":1},
+  {"fieldname":"customer_name","fieldtype":"Data","in_list_view":1,"label":"Customer"},
+  {"fieldname":"reason","fieldtype":"Small Text","label":"Reason"},
+  {"default":"Requested","fieldname":"status","fieldtype":"Select","in_list_view":1,"label":"Status","options":"Requested\nApproved\nReceived\nQC Passed\nQC Failed\nRefunded\nReplaced\nClosed\nRejected"},
+  {"default":"Pending","fieldname":"refund_status","fieldtype":"Select","label":"Refund Status","options":"Pending\nProcessing\nRefunded\nNot Required"},
+  {"default":"0","fieldname":"refund_amount","fieldtype":"Currency","label":"Refund Amount"},
+  {"default":"0","fieldname":"restock","fieldtype":"Check","label":"Restock Item"},
+  {"fieldname":"notes","fieldtype":"Small Text","label":"Internal Notes"}
+ ],
+ "module": "Ecommerce Store",
+ "name": "Return Request",
+ "permissions": [
+  {"create":1,"delete":1,"read":1,"write":1,"role":"System Manager"},
+  {"create":1,"delete":1,"read":1,"write":1,"role":"Store Administrator"}
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

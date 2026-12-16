@@ -575,9 +575,22 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
             return {"status": "error", "message": _("Order not found")}
 
         order = frappe.get_doc("Store Order", order_id)
-        valid_statuses = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"]
+        valid_statuses = ["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled", "Returned"]
         if status not in valid_statuses:
             return {"status": "error", "message": _("Invalid order status: {0}").format(status)}
+
+        current = order.order_status or "Pending"
+        allowed = {
+            "Pending": ["Confirmed","Processing","Cancelled","Shipped","Delivered","Returned"],
+            "Confirmed": ["Processing","Cancelled","Shipped","Delivered","Returned"],
+            "Processing": ["Shipped","Cancelled","Delivered","Returned"],
+            "Shipped": ["Delivered","Returned"],
+            "Delivered": ["Returned"],
+            "Cancelled": [],
+            "Returned": [],
+        }
+        if status != current and status not in allowed.get(current, []):
+            return {"status": "error", "message": _(f"Cannot change order from {current} to {status}")}
 
         if status == "Cancelled" and order.order_status != "Cancelled":
             order.cancel_order("Cancelled by Store Manager via Custom Dashboard")
@@ -1476,6 +1489,63 @@ def set_store_user_roles(user, roles=None):
         frappe.db.rollback()
         return _safe_error(e, "manager api error")
 
+
+# ==========================================
+# RETURNS / RMA
+# ==========================================
+
+@frappe.whitelist()
+def get_return_requests(limit=100):
+    try:
+        _check_admin_permission()
+        rows = frappe.get_all('Return Request', fields=['name','order','customer_name','reason','status','refund_status','refund_amount','restock','notes','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        return {'status':'success','data': rows}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def save_return_request(name=None, order=None, customer_name=None, reason=None, status='Requested', refund_status='Pending', refund_amount=0, restock=0, notes=None):
+    try:
+        _check_admin_permission()
+        if not order or not frappe.db.exists('Store Order', order):
+            return {'status':'error','message':_('Valid order is required')}
+        if name and frappe.db.exists('Return Request', name):
+            doc = frappe.get_doc('Return Request', name)
+        else:
+            doc = frappe.new_doc('Return Request')
+            doc.order = order
+        doc.customer_name = customer_name or frappe.db.get_value('Store Order', order, 'customer_name') or ''
+        doc.reason = reason or ''
+        doc.status = status or 'Requested'
+        doc.refund_status = refund_status or 'Pending'
+        doc.refund_amount = float(refund_amount or 0)
+        doc.restock = 1 if int(restock or 0) else 0
+        doc.notes = notes or ''
+        doc.save(ignore_permissions=True)
+
+        # Sync order status for common cases
+        if doc.status in ('Requested','Approved','Received','QC Passed','QC Failed'):
+            frappe.db.set_value('Store Order', order, 'order_status', 'Returned' if doc.status in ('Received','QC Passed','QC Failed','Refunded','Replaced','Closed') else frappe.db.get_value('Store Order', order, 'order_status'))
+        if doc.status in ('Refunded','Replaced','Closed'):
+            frappe.db.set_value('Store Order', order, 'order_status', 'Returned')
+        frappe.db.commit()
+        return {'status':'success','message':_('Return request saved'),'name':doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def delete_return_request(name):
+    try:
+        _check_admin_permission()
+        if not name or not frappe.db.exists('Return Request', name):
+            return {'status':'error','message':_('Return request not found')}
+        frappe.delete_doc('Return Request', name, ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Return request deleted')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
 
 # ==========================================
 # DASHBOARD INSIGHTS
