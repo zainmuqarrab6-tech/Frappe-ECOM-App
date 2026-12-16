@@ -15,7 +15,10 @@
   "refund_amount",
   "restock",
   "notes",
-  "restocked"
+  "restocked",
+  "refund_reference",
+  "refund_date",
+  "customer_notified"
  ],
  "fields": [
   {
@@ -82,6 +85,23 @@
    "fieldname": "restocked",
    "fieldtype": "Check",
    "label": "Restocked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "refund_reference",
+   "fieldtype": "Data",
+   "label": "Refund Reference"
+  },
+  {
+   "fieldname": "refund_date",
+   "fieldtype": "Date",
+   "label": "Refund Date"
+  },
+  {
+   "default": "0",
+   "fieldname": "customer_notified",
+   "fieldtype": "Check",
+   "label": "Customer Notified",
    "read_only": 1
   }
  ],

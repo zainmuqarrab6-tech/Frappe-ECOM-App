@@ -1512,13 +1512,13 @@ def set_store_user_roles(user, roles=None):
 def get_return_requests(limit=100):
     try:
         _check_admin_permission()
-        rows = frappe.get_all('Return Request', fields=['name','order','customer_name','reason','status','refund_status','refund_amount','restock','restocked','notes','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        rows = frappe.get_all('Return Request', fields=['name','order','customer_name','reason','status','refund_status','refund_amount','restock','restocked','refund_reference','refund_date','customer_notified','notes','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
         return {'status':'success','data': rows}
     except Exception as e:
         return _safe_error(e, 'manager api error')
 
 @frappe.whitelist(methods=['POST'])
-def save_return_request(name=None, order=None, customer_name=None, reason=None, status='Requested', refund_status='Pending', refund_amount=0, restock=0, notes=None):
+def save_return_request(name=None, order=None, customer_name=None, reason=None, status='Requested', refund_status='Pending', refund_amount=0, restock=0, notes=None, refund_reference=None, refund_date=None, notify_customer=0):
     try:
         _check_admin_permission()
         if not order or not frappe.db.exists('Store Order', order):
@@ -1535,6 +1535,13 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
         doc.refund_amount = float(refund_amount or 0)
         doc.restock = 1 if int(restock or 0) else 0
         doc.notes = notes or ''
+        if refund_reference is not None:
+            doc.refund_reference = refund_reference or ''
+        if refund_date is not None:
+            doc.refund_date = refund_date or None
+        if doc.refund_status == 'Refunded' and not doc.refund_date:
+            doc.refund_date = frappe.utils.today()
+
         # Auto-restock once when QC Passed and restock requested
         if doc.restock and not int(doc.get('restocked') or 0) and doc.status in ('QC Passed', 'Refunded', 'Replaced', 'Closed'):
             order_doc = frappe.get_doc('Store Order', order)
@@ -1560,6 +1567,25 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
                         pass
             doc.restocked = 1
 
+        # Optional customer notification
+        notify_msg = ''
+        if int(notify_customer or 0) and not int(doc.get('customer_notified') or 0):
+            customer_email = frappe.db.get_value('Store Order', order, 'customer_email')
+            if customer_email:
+                try:
+                    frappe.sendmail(
+                        recipients=[customer_email],
+                        subject=f"Update on your return {doc.name or ''}".strip(),
+                        message=f"<p>Hello {doc.customer_name or 'Customer'},</p><p>Your return request for order <b>{order}</b> is now <b>{doc.status}</b>.</p><p>Refund status: <b>{doc.refund_status}</b>{' (' + str(doc.refund_amount) + ')' if float(doc.refund_amount or 0) else ''}</p><p>Thank you.</p>",
+                        now=True,
+                    )
+                    doc.customer_notified = 1
+                    notify_msg = ' Customer notified.'
+                except Exception:
+                    notify_msg = ' Notification could not be sent (email not configured).'
+            else:
+                notify_msg = ' No customer email found.'
+
         doc.save(ignore_permissions=True)
 
         # Sync order status / payment
@@ -1572,10 +1598,11 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
             frappe.db.set_value('Store Order', order, 'payment_status', 'Refunded')
         _log_activity('Return Request Saved', 'Return Request', doc.name, f'order={doc.order} status={doc.status} refund={doc.refund_status}')
         frappe.db.commit()
-        return {'status':'success','message':_('Return request saved'),'name':doc.name}
+        return {'status':'success','message':_('Return request saved.' + notify_msg),'name':doc.name}
     except Exception as e:
         frappe.db.rollback()
         return _safe_error(e, 'manager api error')
+
 
 @frappe.whitelist(methods=['POST'])
 def delete_return_request(name):
@@ -1589,6 +1616,7 @@ def delete_return_request(name):
     except Exception as e:
         frappe.db.rollback()
         return _safe_error(e, 'manager api error')
+
 
 # ==========================================
 # DASHBOARD INSIGHTS
