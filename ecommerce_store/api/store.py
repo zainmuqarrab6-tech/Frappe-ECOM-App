@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from ecommerce_store.api.rate_limit_utils import throttle
 
 @frappe.whitelist(allow_guest=True)
 def get_store_settings():
@@ -40,6 +41,7 @@ def get_store_settings():
 def track_visit(path=None, referrer=None, visitor_key=None):
     '''Record a storefront visit (public, lightweight).'''
     try:
+        throttle(limit=60, seconds=60)
         ua = (frappe.get_request_header('User-Agent') or '')[:300]
         frappe.get_doc({
             "doctype": "Store Visit",
