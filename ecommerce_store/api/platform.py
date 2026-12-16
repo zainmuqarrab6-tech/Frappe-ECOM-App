@@ -340,51 +340,25 @@ def register_account(full_name, email, password, frontend_url=None):
             user.insert(ignore_permissions=True)
             update_password(email, password)
 
-        token = secrets.token_urlsafe(32)
+        otp = str(secrets.randbelow(900000) + 100000)  # 6-digit OTP
         now = now_datetime()
-        expires_at = add_to_date(now, hours=24)
+        expires_at = add_to_date(now, minutes=10)
 
         frappe.db.sql("""
             INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
             VALUES (%s, %s, %s, %s, %s, 0)
             ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
-        """, (email, token, full_name, now, expires_at, token, full_name, now, expires_at))
+        """, (email, otp, full_name, now, expires_at, otp, full_name, now, expires_at))
         frappe.db.commit()
 
-        # Build verification URL from a trusted origin only.
-        # Never trust an arbitrary `frontend_url`; it is used inside an email
-        # link, so an attacker-controlled value would be a phishing vector.
-        from ecommerce_store.api.manager import _is_allowed_frontend_url
-
-        base_url = None
-        candidate = (frontend_url or "").strip().rstrip("/")
-        if candidate and _is_allowed_frontend_url(candidate):
-            base_url = candidate
-        else:
-            origin = (frappe.get_request_header("Origin") or "").strip().rstrip("/")
-            if origin and _is_allowed_frontend_url(origin):
-                base_url = origin
-            else:
-                base_url = (
-                    frappe.conf.get("frontend_url")
-                    or frappe.utils.get_url()
-                ).strip().rstrip("/")
-
-        verification_url = f"{base_url}/?verify_platform={token}"
-
-        subject = _("Verify your account")
+        subject = _("Your account verification OTP")
         email_html = f"""
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
             <div style="padding: 8px 0; color: #334155;">
                 <p style="font-size: 16px;">Hello <strong>{frappe.utils.escape_html(full_name)}</strong>,</p>
-                <p>Thanks for signing up. Please verify your email to activate your account.</p>
-                <p>This link expires in 24 hours.</p>
-                <div style="text-align: center; margin: 30px 0;">
-                    <a href="{verification_url}" style="background-color: #4f46e5; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 15px; display: inline-block;">
-                        Verify Email
-                    </a>
-                </div>
-                <p style="font-size: 12px; color: #64748b; word-break: break-all;">{verification_url}</p>
+                <p>Use this OTP to verify your account. It expires in 10 minutes.</p>
+                <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color:#0f172a; margin: 20px 0;">{otp}</div>
+                <p style="font-size: 12px; color:#64748b;">If you did not request this, you can ignore this email.</p>
             </div>
         </div>
         """
@@ -392,59 +366,76 @@ def register_account(full_name, email, password, frontend_url=None):
             frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
         except Exception:
             frappe.log_error(title="platform register_account sendmail error", message=frappe.get_traceback())
-            return {"status": "error", "message": _("Unable to send verification email right now. Please try again later.")}
+            return {"status": "error", "message": _("Unable to send verification OTP right now. Please try again later.")}
 
         return {
             "status": "success",
-            "message": _("Registration successful! A verification email has been sent to {0}. Please verify to activate your account.").format(email),
+            "message": _("Registration successful! An OTP has been sent to {0}. Please verify to activate your account.").format(email),
             "data": {"email": email, "full_name": full_name, "verified": False},
         }
-    except Exception:
+    except Exception as e:
+        if "Too many requests" in str(e):
+            return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
         frappe.log_error(title="platform register_account failed", message=frappe.get_traceback())
         return {"status": "error", "message": _("Could not create account. Please try again.")}
 
 
 @frappe.whitelist(allow_guest=True)
-def verify_email(token):
-    """Activates a platform account after email verification."""
+def verify_email(token=None, email=None, otp=None):
+    """Activates a platform account after email verification (OTP)."""
     try:
         throttle(20, 3600)
         token = (token or "").strip()
-        if not token:
-            return {"status": "error", "message": _("Verification token is required.")}
+        email = (email or "").strip().lower()
+        otp = (otp or "").strip()
 
         from ecommerce_store.api.manager import _ensure_admin_verification_table
         _ensure_admin_verification_table()
 
-        records = frappe.db.sql("""
-            SELECT email, full_name, verified, expires_at
-            FROM `tabAdmin Verification`
-            WHERE token = %s
-            LIMIT 1
-        """, (token,), as_dict=True)
+        rec = None
+        if email and otp:
+            rows = frappe.db.sql("""
+                SELECT email, full_name, token, verified, expires_at
+                FROM `tabAdmin Verification`
+                WHERE email = %s
+                LIMIT 1
+            """, (email,), as_dict=True)
+            if not rows:
+                return {"status": "error", "message": _("Invalid or expired OTP.")}
+            rec = rows[0]
+            if str(rec.get("token") or "").strip() != otp:
+                return {"status": "error", "message": _("Invalid OTP.")}
+        elif token:
+            rows = frappe.db.sql("""
+                SELECT email, full_name, token, verified, expires_at
+                FROM `tabAdmin Verification`
+                WHERE token = %s
+                LIMIT 1
+            """, (token,), as_dict=True)
+            if not rows:
+                return {"status": "error", "message": _("Invalid or expired verification token.")}
+            rec = rows[0]
+        else:
+            return {"status": "error", "message": _("Email and OTP are required.")}
 
-        if not records:
-            return {"status": "error", "message": _("Invalid or expired verification token.")}
-
-        rec = records[0]
         if int(rec.get("verified") or 0) == 1:
-            return {"status": "error", "message": _("This verification link has already been used.")}
+            return {"status": "success", "message": _("This account is already verified. Please log in."), "data": {"email": rec.get("email"), "full_name": rec.get("full_name")}}
 
         expires_at = rec.get("expires_at")
         if expires_at and get_datetime(expires_at) < now_datetime():
-            return {"status": "error", "message": _("Verification token has expired. Please sign up again.")}
+            return {"status": "error", "message": _("OTP expired. Please request a new one.")}
 
-        email = rec["email"]
-        full_name = rec["full_name"]
+        v_email = rec["email"]
+        full_name = rec.get("full_name") or v_email
 
-        if not frappe.db.exists("User", email):
+        if not frappe.db.exists("User", v_email):
             return {"status": "error", "message": _("User account not found for this verification.")}
 
-        frappe.db.set_value("User", email, "enabled", 1, update_modified=False)
-        frappe.db.sql("UPDATE `tabAdmin Verification` SET verified=1 WHERE token=%s", (token,))
+        frappe.db.set_value("User", v_email, "enabled", 1, update_modified=False)
+        frappe.db.sql("UPDATE `tabAdmin Verification` SET verified=1 WHERE email=%s", (v_email,))
         frappe.db.commit()
 
-        return {"status": "success", "message": _("Email verified. Your account is now active. You can log in."), "data": {"email": email, "full_name": full_name}}
+        return {"status": "success", "message": _("Email verified. Your account is now active. You can log in."), "data": {"email": v_email, "full_name": full_name}}
     except Exception:
         frappe.log_error(title="platform verify_email failed", message=frappe.get_traceback())
         return {"status": "error", "message": _("Could not verify email. Please try again.")}
@@ -487,7 +478,17 @@ def login(usr, pwd):
                 "needs_store": len(stores) == 0,
             },
         }
-    except Exception:
+    except Exception as e:
+        security_exc = tuple(
+            t for t in (
+                getattr(frappe, "TooManyRequestsError", None),
+                getattr(frappe, "RateLimitExceededError", None),
+                getattr(frappe, "SecurityException", None),
+            ) if isinstance(t, type)
+        )
+        if security_exc and isinstance(e, security_exc):
+            frappe.log_error(title="platform login rate/security", message=frappe.get_traceback())
+            return {"status": "error", "message": e.args[0] if e.args else _("Too many requests. Please try again later.")}
         frappe.log_error(title="platform login failed", message=frappe.get_traceback())
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
@@ -539,3 +540,180 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
     except Exception:
         frappe.log_error(title="platform create_store failed", message=frappe.get_traceback())
         return {"status": "error", "message": _("Could not create store. Please try again.")}
+
+def _ensure_password_reset_otp_table():
+    frappe.db.sql("""
+        CREATE TABLE IF NOT EXISTS `tabPassword Reset OTP` (
+            `email` VARCHAR(140) PRIMARY KEY,
+            `otp` VARCHAR(10) NOT NULL,
+            `created_at` DATETIME,
+            `expires_at` DATETIME,
+            `attempts` INT(11) DEFAULT 0,
+            `used` INT(1) DEFAULT 0
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    """)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def request_password_reset(email: str):
+    """
+    Forgot password (OTP).
+    - Same message hamesha return karte hain (security).
+    - Agar user mojood/enabled hai to 6-digit OTP email hota hai.
+    """
+    email = (email or "").strip().lower()
+    generic = {
+        "status": "success",
+        "message": "If this email is registered, an OTP has been sent.",
+    }
+    if not email:
+        frappe.local.response["http_status_code"] = 400
+        return {"status": "error", "message": "Email is required."}
+
+    try:
+        throttle(5, 600)
+        _ensure_password_reset_otp_table()
+
+        if not frappe.db.exists("User", email):
+            return generic
+        user = frappe.get_doc("User", email)
+        if not user.enabled:
+            return generic
+
+        otp = str(secrets.randbelow(900000) + 100000)  # 6-digit OTP
+        now = now_datetime()
+        expires_at = add_to_date(now, minutes=10)
+
+        frappe.db.sql(
+            """
+            INSERT INTO `tabPassword Reset OTP` (email, otp, created_at, expires_at, attempts, used)
+            VALUES (%s, %s, %s, %s, 0, 0)
+            ON DUPLICATE KEY UPDATE otp=%s, created_at=%s, expires_at=%s, attempts=0, used=0
+            """,
+            (email, otp, now, expires_at, otp, now, expires_at),
+        )
+        frappe.db.commit()
+
+        subject = _("Your password reset OTP")
+        email_html = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+            <p style="font-size: 16px; color:#0f172a;">Password reset OTP</p>
+            <p style="color:#334155;">Use this OTP to reset your password. It expires in 10 minutes.</p>
+            <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color:#0f172a; margin: 20px 0;">{otp}</div>
+            <p style="font-size: 12px; color:#64748b;">If you did not request this, you can ignore this email.</p>
+        </div>
+        """
+        frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        return generic
+    except Exception as e:
+        if "Too many requests" in str(e):
+            return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
+        frappe.log_error(frappe.get_traceback(), "Platform request_password_reset failed")
+        return {"status": "error", "message": _("Could not send OTP. Please try again.")}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def reset_password_with_otp(email: str, otp: str, new_password: str):
+    """Verify OTP and set a new password."""
+    email = (email or "").strip().lower()
+    otp = (otp or "").strip()
+    new_password = (new_password or "").strip()
+
+    if not email or not otp or not new_password:
+        return {"status": "error", "message": _("Email, OTP and new password are required.")}
+    if len(new_password) < 8:
+        return {"status": "error", "message": _("Password must be at least 8 characters.")}
+
+    try:
+        throttle(10, 600)
+        _ensure_password_reset_otp_table()
+        rows = frappe.db.sql(
+            "SELECT otp, expires_at, attempts, used FROM `tabPassword Reset OTP` WHERE email=%s LIMIT 1",
+            (email,),
+            as_dict=True,
+        )
+        if not rows:
+            return {"status": "error", "message": _("Invalid or expired OTP.")}
+
+        row = rows[0]
+        if int(row.get("used") or 0) == 1:
+            return {"status": "error", "message": _("This OTP has already been used. Please request a new one.")}
+        if row.get("expires_at") and get_datetime(row["expires_at"]) < now_datetime():
+            return {"status": "error", "message": _("OTP expired. Please request a new one.")}
+        if int(row.get("attempts") or 0) >= 5:
+            return {"status": "error", "message": _("Too many invalid attempts. Please request a new OTP.")}
+
+        if str(row.get("otp") or "").strip() != otp:
+            frappe.db.sql("UPDATE `tabPassword Reset OTP` SET attempts = attempts + 1 WHERE email=%s", (email,))
+            frappe.db.commit()
+            return {"status": "error", "message": _("Invalid OTP.")}
+
+        if not frappe.db.exists("User", email):
+            return {"status": "error", "message": _("Account not found.")}
+
+        update_password(email, new_password)
+        frappe.db.sql("UPDATE `tabPassword Reset OTP` SET used=1 WHERE email=%s", (email,))
+        frappe.db.commit()
+        return {"status": "success", "message": _("Password reset successful. Please log in with your new password.")}
+    except Exception as e:
+        if "Too many requests" in str(e):
+            return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
+        frappe.log_error(frappe.get_traceback(), "Platform reset_password_with_otp failed")
+        return {"status": "error", "message": _("Could not reset password. Please try again.")}
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def resend_verification(email: str):
+    """Resend verification OTP for a platform account."""
+    try:
+        throttle(10, 3600)
+        email = (email or "").strip().lower()
+        if not email:
+            return {"status": "error", "message": _("Email is required.")}
+
+        from ecommerce_store.api.manager import _ensure_admin_verification_table
+        _ensure_admin_verification_table()
+
+        if not frappe.db.exists("User", email):
+            return {"status": "error", "message": _("No account found for this email.")}
+
+        user = frappe.get_doc("User", email)
+        if user.enabled:
+            return {"status": "success", "message": _("This account is already verified. Please log in.")}
+
+        row = frappe.db.sql(
+            "SELECT full_name FROM `tabAdmin Verification` WHERE email=%s LIMIT 1",
+            (email,),
+            as_dict=True,
+        )
+        full_name = (row[0].get("full_name") if row else None) or user.full_name or email
+
+        otp = str(secrets.randbelow(900000) + 100000)
+        now = now_datetime()
+        expires_at = add_to_date(now, minutes=10)
+        frappe.db.sql(
+            """
+            INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
+            VALUES (%s, %s, %s, %s, %s, 0)
+            ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
+            """,
+            (email, otp, full_name, now, expires_at, otp, full_name, now, expires_at),
+        )
+        frappe.db.commit()
+
+        subject = _("Your account verification OTP")
+        email_html = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+            <div style="padding: 8px 0; color: #334155;">
+                <p style="font-size: 16px;">Hello <strong>{frappe.utils.escape_html(full_name)}</strong>,</p>
+                <p>Use this OTP to verify your account. It expires in 10 minutes.</p>
+                <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color:#0f172a; margin: 20px 0;">{otp}</div>
+            </div>
+        </div>
+        """
+        frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        return {"status": "success", "message": _("Verification OTP sent. Please check your inbox.")}
+    except Exception as e:
+        if "Too many requests" in str(e):
+            return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
+        frappe.log_error(title="platform resend_verification failed", message=frappe.get_traceback())
+        return {"status": "error", "message": _("Could not resend verification OTP. Please try again.")}

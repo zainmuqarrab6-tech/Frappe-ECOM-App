@@ -145,6 +145,17 @@ def admin_login(usr, pwd):
     except frappe.AuthenticationError:
         return {"status": "error", "message": _("Incorrect username or password.")}
     except Exception as e:
+        # Show meaningful security/rate-limit messages instead of a generic error.
+        security_exc = tuple(
+            t for t in (
+                getattr(frappe, "TooManyRequestsError", None),
+                getattr(frappe, "RateLimitExceededError", None),
+                getattr(frappe, "SecurityException", None),
+            ) if isinstance(t, type)
+        )
+        if security_exc and isinstance(e, security_exc):
+            frappe.log_error(title="manager api rate/security", message=frappe.get_traceback())
+            return {"status": "error", "message": e.args[0] if e.args else _("Too many requests. Please try again later.")}
         return _safe_error(e, "manager api error")
 
 @frappe.whitelist()
@@ -447,6 +458,50 @@ def get_admin_stats():
         return _safe_error(e, "manager api error")
 
 @frappe.whitelist()
+def get_admin_order_detail(order_id):
+    """Return one order with items for admin."""
+    try:
+        _check_admin_permission()
+        if not order_id or not frappe.db.exists('Store Order', order_id):
+            return {'status':'error','message':_('Order not found')}
+        o = frappe.get_doc('Store Order', order_id)
+        items = []
+        for it in (o.items or []):
+            items.append({
+                'product': getattr(it,'product',None),
+                'product_title': getattr(it,'product_title',None) or getattr(it,'item_name',None) or getattr(it,'product',None),
+                'quantity': getattr(it,'quantity',0),
+                'rate': getattr(it,'rate',0),
+                'amount': getattr(it,'amount',0),
+                'variant_title': getattr(it,'variant_title','') if hasattr(it,'variant_title') else '',
+            })
+        return {'status':'success','data': {
+            'name': o.name,
+            'order_status': o.order_status,
+            'payment_status': getattr(o,'payment_status',''),
+            'payment_method': getattr(o,'payment_method',''),
+            'customer_name': o.customer_name,
+            'customer_email': getattr(o,'customer_email',''),
+            'customer_phone': getattr(o,'customer_phone',''),
+            'shipping_address': getattr(o,'shipping_address',''),
+            'shipping_city': getattr(o,'shipping_city',''),
+            'shipping_state': getattr(o,'shipping_state',''),
+            'shipping_postal_code': getattr(o,'shipping_postal_code',''),
+            'shipping_country': getattr(o,'shipping_country',''),
+            'tracking_courier': getattr(o,'tracking_courier',''),
+            'tracking_number': getattr(o,'tracking_number',''),
+            'customer_notes': getattr(o,'customer_notes',''),
+            'subtotal': getattr(o,'subtotal',0),
+            'shipping_amount': getattr(o,'shipping_amount',0),
+            'discount_amount': getattr(o,'discount_amount',0),
+            'grand_total': getattr(o,'grand_total',0),
+            'creation': str(o.creation),
+            'items': items,
+        }}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist()
 def get_admin_orders(status=None, search=None, page=1, limit=20):
     """
     Returns full order records with line items for store management.
@@ -553,6 +608,38 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
     except Exception as e:
         return _safe_error(e, "manager api error")
 
+
+@frappe.whitelist(methods=["POST"])
+def update_order_details(order_id, customer_name=None, customer_phone=None, customer_email=None, shipping_address=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, customer_notes=None, tracking_courier=None, tracking_number=None):
+    """Update basic order fields (admin)."""
+    try:
+        _check_admin_permission()
+        if not order_id or not frappe.db.exists('Store Order', order_id):
+            return {'status':'error','message':_('Order not found')}
+        o = frappe.get_doc('Store Order', order_id)
+        mapping = {
+            'customer_name': customer_name,
+            'customer_phone': customer_phone,
+            'customer_email': customer_email,
+            'shipping_address': shipping_address,
+            'shipping_city': shipping_city,
+            'shipping_state': shipping_state,
+            'shipping_postal_code': shipping_postal_code,
+            'shipping_country': shipping_country,
+            'customer_notes': customer_notes,
+            'tracking_courier': tracking_courier,
+            'tracking_number': tracking_number,
+        }
+        for k,v in mapping.items():
+            if v is not None and hasattr(o, k):
+                setattr(o, k, v)
+        o.flags.ignore_permissions = True
+        o.save()
+        frappe.db.commit()
+        return {'status':'success','message':_('Order updated')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
 
 @frappe.whitelist()
 def delete_order(order_id):
@@ -917,6 +1004,104 @@ def update_product_stock(product_id, stock_quantity):
     except Exception as e:
         return _safe_error(e, "manager api error")
 
+
+@frappe.whitelist()
+def get_inventory_overview(search=None, low_stock_only=0):
+    """Returns inventory view for admin (stock levels + low stock)."""
+    try:
+        _check_admin_permission()
+        filters = {}
+        or_filters = []
+        if search:
+            pattern = f"%{str(search).strip()}%"
+            or_filters = [["title", "like", pattern], ["sku", "like", pattern], ["name", "like", pattern]]
+        products = frappe.get_all(
+            "Product",
+            filters=filters,
+            or_filters=or_filters if or_filters else None,
+            fields=["name", "title", "sku", "stock_quantity", "track_inventory", "is_in_stock", "low_stock_threshold", "status", "primary_image"],
+            order_by="stock_quantity asc, modified desc",
+            limit_page_length=500,
+        )
+        out = []
+        low_count = 0
+        out_count = 0
+        for p in products:
+            qty = int(p.get("stock_quantity") or 0)
+            threshold = int(p.get("low_stock_threshold") or 5)
+            is_low = qty <= threshold
+            is_out = qty <= 0
+            if is_out:
+                out_count += 1
+            if is_low:
+                low_count += 1
+            row = {**p, "stock_quantity": qty, "low_stock_threshold": threshold, "is_low_stock": 1 if is_low else 0, "is_out_of_stock": 1 if is_out else 0}
+            if int(low_stock_only or 0) and not is_low:
+                continue
+            out.append(row)
+        return {"status": "success", "data": out, "summary": {"total": len(products), "low_stock": low_count, "out_of_stock": out_count}}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist()
+def get_stock_adjustments(limit=50):
+    """List recent stock adjustments."""
+    try:
+        _check_admin_permission()
+        rows = frappe.get_all(
+            "Stock Adjustment",
+            fields=["name", "adjustment_date", "reason", "reference_note", "docstatus", "modified"],
+            order_by="modified desc",
+            limit_page_length=min(int(limit or 50), 100),
+        )
+        return {"status": "success", "data": rows}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist(methods=["POST"])
+def create_stock_adjustment(items=None, reason=None, reference_note=None, notes=None, submit=1):
+    """Create (and optionally submit) a stock adjustment."""
+    try:
+        _check_admin_permission()
+        import json as _json
+        if isinstance(items, str):
+            try:
+                items = _json.loads(items)
+            except Exception:
+                items = []
+        if not isinstance(items, list) or not items:
+            return {"status": "error", "message": _("Please add at least one product to adjust.")}
+
+        doc = frappe.get_doc({
+            "doctype": "Stock Adjustment",
+            "adjustment_date": frappe.utils.today(),
+            "reason": reason or "Inventory Count Correction",
+            "reference_note": reference_note or "",
+            "notes": notes or "",
+            "items": [
+                {
+                    "product": it.get("product"),
+                    "action_type": it.get("action_type") or "Set Exact Stock",
+                    "quantity": int(it.get("quantity") or 0),
+                }
+                for it in items if it.get("product")
+            ],
+        })
+        doc.insert(ignore_permissions=True)
+        if int(submit or 0):
+            doc.submit()
+        frappe.db.commit()
+        try:
+            frappe.publish_realtime("catalog_updated", {"type": "stock"})
+        except Exception:
+            pass
+        return {"status": "success", "message": _("Stock adjustment saved"), "name": doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, "manager api error")
+
 # ==========================================
 # CATEGORIES MANAGEMENT
 # ==========================================
@@ -1196,6 +1381,273 @@ def get_admin_customers(search=None, page=1, limit=50):
     except Exception as e:
         return _safe_error(e, "manager api error")
 
+
+@frappe.whitelist(methods=["POST"])
+def delete_customer(customer_id):
+    """Deletes a customer record (admin only)."""
+    try:
+        _check_admin_permission()
+        if not customer_id or not frappe.db.exists("Store Customer", customer_id):
+            return {"status": "error", "message": _("Customer not found")}
+        frappe.delete_doc("Store Customer", customer_id, ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success", "message": _("Customer deleted")}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+@frappe.whitelist()
+def get_store_users():
+    """List system users and roles for this store (admin only)."""
+    try:
+        _check_admin_permission()
+        users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User", "name": ["!=", "Administrator"]}, fields=["name","full_name","email","enabled","user_type","creation"], order_by="creation desc", limit_page_length=100)
+        out = []
+        for u in users:
+            roles = frappe.get_all("Has Role", filters={"parent": u["name"]}, pluck="role")
+            out.append({**u, "roles": roles, "is_self": 1 if u["name"] == frappe.session.user else 0})
+        return {"status":"success","data": out}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+@frappe.whitelist(methods=["POST"])
+def create_store_user(email, full_name=None, password=None, roles=None):
+    """Create a store user and assign roles (admin only)."""
+    try:
+        _check_admin_permission()
+        import json as _json
+        email = (email or "").strip().lower()
+        if not email:
+            return {"status":"error","message":_("Email is required")}
+        if not password or len(str(password)) < 8:
+            return {"status":"error","message":_("Password must be at least 8 characters")}
+        if isinstance(roles, str):
+            try: roles = _json.loads(roles)
+            except Exception: roles = [r.strip() for r in roles.split(',') if r.strip()]
+        allowed = {"Store Administrator","System Manager","Sales User","Stock User","Accounts User","Support User"}
+        roles = [r for r in (roles or []) if r in allowed] or ["Sales User"]
+
+        if frappe.db.exists("User", email):
+            return {"status":"error","message":_("User already exists")}
+
+        doc = frappe.get_doc({
+            "doctype": "User",
+            "email": email,
+            "first_name": (full_name or email.split('@')[0]).strip()[:140],
+            "enabled": 1,
+            "user_type": "System User",
+            "send_welcome_email": 0,
+            "roles": [{"role": r} for r in roles],
+        })
+        doc.insert(ignore_permissions=True)
+        update_password(email, password)
+        frappe.db.commit()
+        return {"status":"success","message":_("User created")}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, "manager api error")
+
+@frappe.whitelist(methods=["POST"])
+def set_store_user_roles(user, roles=None):
+    """Assign roles to a user (admin only). roles is list of role names."""
+    try:
+        _check_admin_permission()
+        import json as _json
+        if isinstance(roles, str):
+            try: roles = _json.loads(roles)
+            except Exception: roles = [r.strip() for r in roles.split(',') if r.strip()]
+        if not user or not frappe.db.exists("User", user):
+            return {"status":"error","message":_("User not found")}
+        if user == "Administrator":
+            return {"status":"error","message":_("Administrator roles cannot be changed here")}
+        if user == frappe.session.user:
+            return {"status":"error","message":_("You cannot change your own permissions.")}
+        allowed = {"Store Administrator","System Manager","Sales User","Stock User","Accounts User","Support User"}
+        roles = [r for r in (roles or []) if r in allowed]
+        if not roles:
+            roles = ["Store Administrator"]
+        doc = frappe.get_doc("User", user)
+        doc.set("roles", [])
+        for r in roles:
+            doc.append("roles", {"role": r})
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status":"success","message":_("Roles updated")}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, "manager api error")
+
+
+# ==========================================
+# DASHBOARD INSIGHTS
+# ==========================================
+
+@frappe.whitelist()
+def get_dashboard_insights():
+    try:
+        _check_admin_permission()
+        recent_errors = frappe.get_all('Error Log', fields=['name','method','creation'], order_by='creation desc', limit_page_length=5)
+        error_count_24h = frappe.db.count('Error Log', filters={'creation': ['>=', frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)]})
+        return {'status':'success','data':{
+            'recent_errors': recent_errors,
+            'error_count_24h': int(error_count_24h or 0),
+            'site': frappe.local.site,
+            'frappe_version': getattr(frappe, '__version__', ''),
+        }}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
+# MY ACCOUNT
+# ==========================================
+
+@frappe.whitelist()
+def get_my_account():
+    try:
+        _check_admin_permission()
+        u = frappe.get_doc('User', frappe.session.user)
+        return {'status':'success','data':{'name':u.name,'email':u.email or u.name,'full_name':u.full_name or '', 'first_name':u.first_name or '', 'last_name':u.last_name or '', 'phone':getattr(u,'phone','') or getattr(u,'mobile_no','') or ''}}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def update_my_account(full_name=None, phone=None):
+    try:
+        _check_admin_permission()
+        u = frappe.get_doc('User', frappe.session.user)
+        if full_name is not None:
+            parts = str(full_name).strip().split(' ', 1)
+            u.first_name = parts[0][:140] if parts and parts[0] else u.first_name
+            u.last_name = parts[1][:140] if len(parts) > 1 else ''
+        if phone is not None and hasattr(u, 'mobile_no'):
+            u.mobile_no = str(phone).strip()
+        if phone is not None and hasattr(u, 'phone'):
+            u.phone = str(phone).strip()
+        u.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Account updated'), 'data':{'full_name': u.full_name, 'email': u.email or u.name}}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def change_my_password(current_password, new_password):
+    try:
+        _check_admin_permission()
+        if not new_password or len(str(new_password)) < 8:
+            return {'status':'error','message':_('Password must be at least 8 characters')}
+        from frappe.utils.password import check_password, update_password
+        try:
+            check_password(frappe.session.user, current_password)
+        except Exception:
+            return {'status':'error','message':_('Current password is incorrect')}
+        update_password(frappe.session.user, new_password)
+        frappe.db.commit()
+        return {'status':'success','message':_('Password updated')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
+# SUPPLIERS
+# ==========================================
+
+@frappe.whitelist()
+def get_suppliers(limit=100):
+    try:
+        _check_admin_permission()
+        rows = frappe.get_all('Supplier', fields=['name','supplier_name','phone','email','notes','is_active','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        return {'status':'success','data': rows}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def save_supplier(name=None, supplier_name=None, phone=None, email=None, notes=None, is_active=1):
+    try:
+        _check_admin_permission()
+        if not supplier_name:
+            return {'status':'error','message':_('Supplier name is required')}
+        if name and frappe.db.exists('Supplier', name):
+            doc = frappe.get_doc('Supplier', name)
+        else:
+            doc = frappe.new_doc('Supplier')
+            doc.supplier_name = supplier_name
+        doc.phone = phone or ''
+        doc.email = email or ''
+        doc.notes = notes or ''
+        doc.is_active = int(is_active or 0)
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Supplier saved'),'name':doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def delete_supplier(name):
+    try:
+        _check_admin_permission()
+        if not name or not frappe.db.exists('Supplier', name):
+            return {'status':'error','message':_('Supplier not found')}
+        frappe.delete_doc('Supplier', name, ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Supplier deleted')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+# ==========================================
+# SUPPORT TICKETS
+# ==========================================
+
+@frappe.whitelist()
+def get_support_tickets(status=None, limit=100):
+    try:
+        _check_admin_permission()
+        filters = {}
+        if status and status != 'all':
+            filters['status'] = status
+        rows = frappe.get_all('Support Ticket', filters=filters, fields=['name','subject','customer_name','email','order_id','priority','status','message','creation','modified'], order_by='modified desc', limit_page_length=min(int(limit or 100),200))
+        return {'status':'success','data': rows}
+    except Exception as e:
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def save_support_ticket(name=None, subject=None, customer_name=None, email=None, order_id=None, priority='Medium', status='Open', message=None):
+    try:
+        _check_admin_permission()
+        if not subject:
+            return {'status':'error','message':_('Subject is required')}
+        if name and frappe.db.exists('Support Ticket', name):
+            doc = frappe.get_doc('Support Ticket', name)
+        else:
+            doc = frappe.new_doc('Support Ticket')
+        doc.subject = subject
+        doc.customer_name = customer_name or ''
+        doc.email = email or ''
+        doc.order_id = order_id or None
+        doc.priority = priority or 'Medium'
+        doc.status = status or 'Open'
+        doc.message = message or ''
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Ticket saved'), 'name': doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
+@frappe.whitelist(methods=['POST'])
+def delete_support_ticket(name):
+    try:
+        _check_admin_permission()
+        if not name or not frappe.db.exists('Support Ticket', name):
+            return {'status':'error','message':_('Ticket not found')}
+        frappe.delete_doc('Support Ticket', name, ignore_permissions=True)
+        frappe.db.commit()
+        return {'status':'success','message':_('Ticket deleted')}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, 'manager api error')
+
 # ==========================================
 # REVIEWS MODERATION
 # ==========================================
@@ -1406,3 +1858,65 @@ def save_admin_store_settings(store_name=None, store_email=None, store_phone=Non
         }
     except Exception as e:
         return _safe_error(e, "manager api error")
+
+# ---------------------------------------------------------------------------
+# Content / CMS Pages (Shopify-like "Content" section)
+# ---------------------------------------------------------------------------
+
+@frappe.whitelist()
+def get_admin_pages():
+    """List CMS pages for the dashboard Content section."""
+    _check_admin_permission()
+    try:
+        pages = frappe.get_all(
+            "Store Page",
+            fields=["name", "title", "route_slug", "is_published", "modified"],
+            order_by="modified desc",
+            limit_page_length=200,
+        )
+        return {"status": "success", "data": pages}
+    except Exception as e:
+        _safe_error(e, "get_admin_pages")
+
+
+@frappe.whitelist(methods=["POST"])
+def save_page(name=None, title=None, route_slug=None, content=None, is_published=1, meta_description=None):
+    """Create or update a CMS page."""
+    _check_admin_permission()
+    try:
+        if not title or not route_slug or not content:
+            frappe.local.response["http_status_code"] = 400
+            return {"status": "error", "message": "Title, URL slug, and content are required."}
+
+        slug = str(route_slug).strip().lower().replace(" ", "-")
+        if name and frappe.db.exists("Store Page", name):
+            doc = frappe.get_doc("Store Page", name)
+        else:
+            doc = frappe.new_doc("Store Page")
+
+        doc.title = str(title).strip()
+        doc.route_slug = slug
+        doc.content = content
+        doc.is_published = 1 if str(is_published) in ("1", "true", "True") else 0
+        if meta_description is not None:
+            doc.meta_description = str(meta_description).strip()
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success", "data": {"name": doc.name}}
+    except Exception as e:
+        _safe_error(e, "save_page")
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_page(name):
+    """Delete a CMS page."""
+    _check_admin_permission()
+    try:
+        if not name or not frappe.db.exists("Store Page", name):
+            frappe.local.response["http_status_code"] = 404
+            return {"status": "error", "message": "Page not found."}
+        frappe.delete_doc("Store Page", name, ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success", "message": "Page deleted."}
+    except Exception as e:
+        _safe_error(e, "delete_page")

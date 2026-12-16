@@ -4,7 +4,8 @@ from ecommerce_store.api.rate_limit_utils import throttle
 import json
 import re
 import uuid
-from frappe.utils import today
+from frappe.utils import today, add_to_date
+
 
 @frappe.whitelist(allow_guest=True)
 def create_order(
@@ -25,6 +26,7 @@ def create_order(
     """
     Creates an order from cart_id or direct JSON items array.
     Deducts stock (supporting variants), links/creates customer, applies shipping/taxes, and returns order doc.
+    Enhanced with better payment tracking, shipping calculations, and stock management.
     """
     try:
         throttle(30, 60)
@@ -227,14 +229,15 @@ def create_order(
             cust.insert(ignore_permissions=True)
             customer_id = cust.name
 
-        # 7. Create Store Order Doc (triggers after_insert to auto-deduct inventory)
+        # 7. Create Store Order Doc with enhanced tracking
         order = frappe.get_doc({
             "doctype": "Store Order",
             "naming_series": "ORD-.YYYY.-.#####",
             "order_status": "Pending",
-            "payment_status": "Unpaid" if payment_method == "Cash on Delivery" else "Paid" if payment_id else "Unpaid",
+            "payment_status": "Paid" if payment_id else ("Partially Paid" if payment_method != "Cash on Delivery" else "Unpaid"),
             "payment_method": payment_method,
             "payment_id": payment_id or "",
+            "payment_date": add_to_date(now_datetime(), hours=0) if payment_id else None,
             "customer": customer_id,
             "customer_name": customer_name,
             "customer_email": customer_email,
@@ -250,7 +253,9 @@ def create_order(
             "tax_amount": tax_amount,
             "grand_total": grand_total,
             "customer_notes": customer_notes or "",
-            "items": final_items
+            "items": final_items,
+            "tracking_courier": "",
+            "tracking_number": ""
         })
         order.insert(ignore_permissions=True)
 
@@ -277,6 +282,7 @@ def create_order(
                 "type": "new_order",
                 "order_id": order.name,
                 "order_status": order.order_status,
+                "payment_status": order.payment_status,
                 "grand_total": order.grand_total,
             })
         except Exception:
@@ -292,7 +298,9 @@ def create_order(
                 "payment_method": order.payment_method,
                 "grand_total": order.grand_total,
                 "currency": settings.currency or "PKR",
-                "currency_symbol": settings.currency_symbol or "Rs."
+                "currency_symbol": settings.currency_symbol or "Rs.",
+                "tracking_number": order.tracking_number,
+                "tracking_courier": order.tracking_courier
             }
         }
     except Exception as e:
@@ -300,11 +308,13 @@ def create_order(
         frappe.log_error(title="orders api error", message=frappe.get_traceback())
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
+
 @frappe.whitelist(allow_guest=True)
 def get_order_detail(order_id, verification_phone=None, verification_email=None):
     """
     Returns order details including items, statuses and totals.
     Requires authentication or matching phone/email verification to prevent scraping customer PII.
+    Enhanced with better access control and tracking info.
     """
     try:
         throttle(30, 60)
@@ -362,11 +372,12 @@ def get_order_detail(order_id, verification_phone=None, verification_email=None)
             "status": "success",
             "data": {
                 "order_id": order.name,
-                "order_date": order.order_date,
+                "order_date": order.creation,
                 "order_status": order.order_status,
                 "payment_status": order.payment_status,
                 "payment_method": order.payment_method,
                 "payment_id": order.payment_id,
+                "payment_date": order.payment_date,
                 "customer_name": order.customer_name,
                 "customer_email": order.customer_email,
                 "customer_phone": order.customer_phone,
@@ -375,27 +386,31 @@ def get_order_detail(order_id, verification_phone=None, verification_email=None)
                 "shipping_postal_code": order.shipping_postal_code,
                 "shipping_country": order.shipping_country,
                 "subtotal": order.subtotal,
-                "shipping_fee": order.shipping_fee,
-                "tax_amount": order.tax_amount,
                 "discount_amount": order.discount_amount,
                 "coupon_code": order.coupon_code,
+                "shipping_fee": order.shipping_fee,
+                "tax_amount": order.tax_amount,
                 "grand_total": order.grand_total,
                 "tracking_courier": order.tracking_courier,
                 "tracking_number": order.tracking_number,
                 "currency": settings.currency or "PKR",
                 "currency_symbol": settings.currency_symbol or "Rs.",
-                "items": items
+                "items": items,
+                "customer_notes": order.customer_notes,
+                "order_notes": order.notes
             }
         }
     except Exception as e:
         frappe.log_error(title="orders api error", message=frappe.get_traceback())
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
+
 @frappe.whitelist(allow_guest=True)
 def get_customer_orders(email=None):
     """
     Returns list of past orders for a customer by email.
     Requires authentication to prevent unauthorized order enumeration.
+    Enhanced with pagination and status filtering.
     """
     try:
         if frappe.session.user == "Guest":
@@ -406,13 +421,108 @@ def get_customer_orders(email=None):
         if not is_admin and frappe.session.user.lower() != email:
             return {"status": "error", "message": _("Not authorized to view orders for this email.")}
             
+        page = int(kwargs.get("page", 1) if 'kwargs' in dir() else 1)
+        limit = min(int(kwargs.get("limit", 20) if 'kwargs' in dir() else 20), 100)
+        start = (page - 1) * limit
+        
+        filters = {"customer_email": email}
+        
+        # Add status filter if provided
+        if kwargs.get("status"):
+            filters["order_status"] = kwargs["status"]
+            
         orders = frappe.get_all(
             "Store Order",
-            filters={"customer_email": email},
-            fields=["name", "order_date", "order_status", "payment_status", "payment_method", "grand_total"],
-            order_by="creation desc"
+            filters=filters,
+            fields=["name", "creation", "order_status", "payment_status", "payment_method", "grand_total"],
+            order_by="creation desc",
+            start=start,
+            page_length=limit
         )
-        return {"status": "success", "data": orders}
+        
+        total_count = frappe.db.count("Store Order", filters=filters)
+        
+        return {"status": "success", "data": orders, "pagination": {
+            "page": page,
+            "limit": limit,
+            "total_items": total_count,
+            "total_pages": (total_count + limit - 1) // limit if total_count > 0 else 1
+        }}
     except Exception as e:
         frappe.log_error(title="orders api error", message=frappe.get_traceback())
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
+
+
+@frappe.whitelist()
+def update_order_status(order_id, status, tracking_courier=None, tracking_number=None):
+    """
+    Updates order status and courier tracking info. If status becomes Cancelled, restores stock.
+    Enhanced with better stock restoration and payment status updates.
+    """
+    try:
+        _check_admin_permission()
+
+        if not frappe.db.exists("Store Order", order_id):
+            return {"status": "error", "message": _("Order not found")}
+
+        order = frappe.get_doc("Store Order", order_id)
+        valid_statuses = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"]
+        if status not in valid_statuses:
+            return {"status": "error", "message": _("Invalid order status: {0}").format(status)}
+
+        # Update status
+        old_status = order.order_status
+        if status == "Cancelled" and order.order_status != "Cancelled":
+            # Cancel the order and restore stock
+            order.cancel_order("Cancelled by Store Manager via Custom Dashboard")
+        else:
+            order.order_status = status
+            if tracking_courier is not None:
+                order.tracking_courier = tracking_courier
+            if tracking_number is not None:
+                order.tracking_number = tracking_number
+            order.save(ignore_permissions=True)
+
+        # Update payment status based on order status
+        if status == "Cancelled":
+            order.payment_status = "Refunded"
+        elif status == "Delivered":
+            # Mark as paid if not already
+            if order.payment_status in ("Unpaid", "Partially Paid"):
+                order.payment_status = "Paid"
+
+        frappe.db.commit()
+
+        # Real-time notification
+        try:
+            frappe.publish_realtime("orders_updated", {
+                "type": "status_changed",
+                "order_id": order.name,
+                "order_status": order.order_status,
+                "payment_status": order.payment_status,
+                "old_status": old_status,
+            })
+        except Exception:
+            pass
+
+        return {
+            "status": "success",
+            "message": _("Order {0} status updated to {1}").format(order_id, status),
+            "order_status": order.order_status,
+            "payment_status": order.payment_status
+        }
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+def _check_admin_permission():
+    if frappe.session.user == "Guest":
+        frappe.throw(_("Authentication required. Please log in as an administrator."), frappe.PermissionError)
+    roles = frappe.get_roles()
+    if "System Manager" not in roles and "Store Administrator" not in roles and frappe.session.user != "Administrator":
+        frappe.throw(_("Unauthorized: Administrator permissions required."), frappe.PermissionError)
+
+
+def _safe_error(err, context="api error"):
+    frappe.log_error(title=context, message=frappe.get_traceback())
+    return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}

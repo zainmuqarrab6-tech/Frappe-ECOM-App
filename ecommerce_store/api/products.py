@@ -1,5 +1,6 @@
 import mimetypes
 import os
+import re
 import frappe
 from frappe import _
 from ecommerce_store.api.rate_limit_utils import throttle
@@ -11,17 +12,15 @@ def _safe_error(context="products api error"):
     return {"status":"error","message":GENERIC_ERROR}
 
 
-def _resolve_media_url(path):
+def _resolve_media_url(path, site=None):
+    """Resolve product image URL with site-aware path handling."""
     if not path:
         return None
     val = str(path).strip()
-    # Security: only allow known URL schemes or relative paths that get_url can safely resolve
+    # Security: only allow known URL schemes or relative paths
     if val.startswith(("http://", "https://")):
-        # Allow full URLs only if they match allowed origins (basic check)
         from ecommerce_store.api.manager import _is_allowed_frontend_url
-        # Strip protocol for origin check
         origin = val.split("://", 1)[1].split("/", 1)[0]
-        # Allow localhost and 127.0.0.1 for development
         if origin in ("localhost", "127.0.0.1"):
             return val
         # For other origins, require explicit configuration
@@ -29,8 +28,51 @@ def _resolve_media_url(path):
     if val.startswith("/api/") or val.startswith("/files/"):
         # Relative paths within Frappe — safe to resolve via get_url
         return frappe.utils.get_url(val)
+    # For site-relative paths, prepend site context if available
+    if site and not val.startswith("/"):
+        val = "/" + site + val
     # For any other path, use get_url which handles site-relative paths safely
     return frappe.utils.get_url(val)
+
+
+def _parse_tags(tags_str):
+    """Parse comma-separated tags string into cleaned list."""
+    if not tags_str:
+        return []
+    return [t.strip() for t in str(tags_str).split(",") if t.strip()]
+
+
+def _build_price_filter(min_price, max_price):
+    """Build price range filter for product queries."""
+    filters = {}
+    if min_price is not None:
+        try:
+            min_p = float(min_price)
+            if "price" not in filters:
+                filters["price"] = ["ifnull", ["price", 0], ">", min_p]
+            else:
+                existing = filters["price"]
+                if isinstance(existing, list):
+                    filters["price"] = ["and", existing, ["ifnull", ["price", 0], ">", min_p]]
+                else:
+                    filters["price"] = ["and", ["ifnull", ["price", 0], ">", min_p], existing]
+        except (ValueError, TypeError):
+            pass
+    if max_price is not None:
+        try:
+            max_p = float(max_price)
+            if "price" not in filters:
+                filters["price"] = ["ifnull", ["price", 999999], "<", max_p]
+            else:
+                existing = filters["price"]
+                if isinstance(existing, list):
+                    filters["price"] = ["and", existing, ["ifnull", ["price", 999999], "<", max_p]]
+                else:
+                    filters["price"] = ["and", ["ifnull", ["price", 999999], "<", max_p], existing]
+        except (ValueError, TypeError):
+            pass
+    return filters
+
 
 @frappe.whitelist(allow_guest=True)
 def get_media(site=None, file=None):
@@ -61,9 +103,11 @@ def get_media(site=None, file=None):
 
 
 @frappe.whitelist(allow_guest=True)
-def get_products(category=None, brand=None, tag=None, search=None, sort_by="recent", min_price=None, max_price=None, is_featured=None, page=1, limit=20):
+def get_products(category=None, brand=None, tag=None, search=None, sort_by="recent", 
+                 min_price=None, max_price=None, is_featured=None, page=1, limit=20):
     """
     Returns filtered and paginated list of active products for storefront.
+    Supports price range filtering, tag filtering, and multiple sort options.
     """
     try:
         throttle(120, 60)
@@ -71,24 +115,30 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
         limit = min(int(limit), 100)
         start = (page - 1) * limit
         
+        # Build filters dict
         filters = {"is_active": 1}
         
+        # Featured products filter
         if is_featured in [1, "1", True, "true"]:
             filters["is_featured"] = 1
+        
+        # Category filter
         if category:
             filters["category"] = category
+        
+        # Brand filter
         if brand:
             filters["brand"] = brand
+        
+        # Tag filter - search within tags field
         if tag:
             filters["tags"] = ["like", f"%{tag}%"]
-        if min_price:
-            filters["price"] = [">=", float(min_price)]
-        if max_price:
-            if "price" in filters:
-                filters["price"] = ["between", [float(min_price), float(max_price)]]
-            else:
-                filters["price"] = ["<=", float(max_price)]
-                
+        
+        # Price range filter
+        price_filters = _build_price_filter(min_price, max_price)
+        filters.update(price_filters)
+        
+        # Build OR search filters
         or_filters = []
         if search:
             search_pattern = f"%{search}%"
@@ -99,6 +149,7 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
                 ["short_description", "like", search_pattern]
             ]
             
+        # Sort configuration
         order_by_map = {
             "recent": "creation desc",
             "price_low_to_high": "price asc",
@@ -108,12 +159,14 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
         }
         order_by = order_by_map.get(sort_by, "creation desc")
         
+        # Fields to fetch
         fields = [
             "name", "title", "route_slug", "sku", "category", "brand", 
             "price", "compare_at_price", "is_in_stock", "stock_quantity", 
             "primary_image", "short_description", "is_featured", "has_variants", "tags"
         ]
         
+        # Fetch products
         products = frappe.get_all(
             "Product",
             filters=filters,
@@ -124,6 +177,7 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
             page_length=limit
         )
         
+        # Count total - handle both filtered and search cases
         if or_filters:
             total_count = len(frappe.get_all(
                 "Product",
@@ -134,12 +188,27 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
         else:
             total_count = frappe.db.count("Product", filters=filters)
         
-        # Attach image URLs and tags array
+        # Attach enhanced data to each product
         for p in products:
+            # Resolve primary image URL with site awareness
             p["primary_image_url"] = _resolve_media_url(p.get("primary_image"))
                 
+            # Parse tags into list
             raw_tags = p.get("tags") or ""
-            p["tags_list"] = [t.strip() for t in raw_tags.split(",") if t.strip()]
+            p["tags_list"] = _parse_tags(raw_tags)
+                
+            # Enhanced stock status
+            p["stock_status"] = "In Stock" if p.get("is_in_stock") and p.get("stock_quantity", 0) > 0 else "Out of Stock"
+            p["low_stock"] = p.get("track_inventory") and p.get("stock_quantity", 0) <= 5
+                
+            # Price display info
+            p["display_price"] = p.get("price")
+            if p.get("compare_at_price") and p.get("compare_at_price") > p.get("price", 0):
+                p["on_sale"] = True
+                p["sale_price"] = p.get("price")
+                p["regular_price"] = p.get("compare_at_price")
+            else:
+                p["on_sale"] = False
                 
         return {
             "status": "success",
@@ -154,10 +223,12 @@ def get_products(category=None, brand=None, tag=None, search=None, sort_by="rece
     except Exception:
         return _safe_error("get_products error")
 
+
 @frappe.whitelist(allow_guest=True)
 def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **kwargs):
     """
     Returns full product details, gallery images, Shopify options, and variants.
+    Enhanced with better image handling, variant options, and SEO data.
     """
     try:
         throttle(120, 60)
@@ -176,6 +247,7 @@ def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **k
             
         doc = frappe.get_doc("Product", product_name)
         
+        # Build gallery images with full URLs
         images = []
         if doc.primary_image:
             images.append({
@@ -190,37 +262,48 @@ def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **k
                 "image": img.image,
                 "url": _resolve_media_url(img.image),
                 "alt_text": img.alt_text or doc.title,
-                "is_primary": img.is_primary
+                "is_primary": img.is_primary if img.is_primary else 0
             })
             
-        # Shopify Options
+        # Shopify Options with validation
         options = []
         for opt in (doc.options or []):
             raw_vals = opt.option_values or ""
+            parsed_vals = [v.strip() for v in str(raw_vals).split(",") if v.strip()]
             options.append({
                 "name": opt.option_name,
-                "values": [v.strip() for v in raw_vals.split(",") if v.strip()]
+                "values": parsed_vals,
+                "max_selections": getattr(opt, "max_selections", 1)
             })
             
-        # Shopify Variants
+        # Shopify Variants with stock tracking
         variants = []
         for v in (doc.variants or []):
             if not getattr(v, "is_active", 1):
                 continue
+            # Calculate stock status
+            track = getattr(v, "track_inventory", 0)
+            qty = getattr(v, "stock_quantity", 0)
+            in_stock = not track or qty > 0
+            continue_selling = getattr(v, "continue_selling_out_of_stock", 0)
+            
             variants.append({
                 "id": v.name,
                 "title": v.title,
                 "sku": v.sku,
                 "price": v.price,
                 "compare_at_price": v.compare_at_price,
-                "stock_quantity": v.stock_quantity,
+                "stock_quantity": qty,
+                "is_in_stock": in_stock and (continue_selling or qty > 0),
+                "continue_selling_out_of_stock": continue_selling,
                 "image": frappe.utils.get_url(v.image) if v.image else None,
                 "barcode": v.barcode,
-                "weight": v.weight,
+                "weight": getattr(v, "weight", 0),
+                "weight_unit": getattr(v, "weight_unit", "kg"),
                 "options": {
-                    "option1": {"name": v.option1_name, "value": v.option1_value} if v.option1_name else None,
-                    "option2": {"name": v.option2_name, "value": v.option2_value} if v.option2_name else None,
-                    "option3": {"name": v.option3_name, "value": v.option3_value} if v.option3_name else None,
+                    "option1": {"name": getattr(v, "option1_name", ""), "value": getattr(v, "option1_value", "")} if getattr(v, "option1_name", None) else None,
+                    "option2": {"name": getattr(v, "option2_name", ""), "value": getattr(v, "option2_value", "")} if getattr(v, "option2_name", None) else None,
+                    "option3": {"name": getattr(v, "option3_name", ""), "value": getattr(v, "option3_value", "")} if getattr(v, "option3_name", None) else None,
                 }
             })
             
@@ -232,9 +315,23 @@ def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **k
                 "attribute_value": attr.attribute_value
             })
             
-        raw_tags = doc.tags or ""
-        tags_list = [t.strip() for t in raw_tags.split(",") if t.strip()]
-
+        # Parse tags
+        tags_list = _parse_tags(doc.tags)
+        
+        # SEO data
+        seo_data = {
+            "title": doc.seo_meta_title or doc.title,
+            "description": doc.seo_meta_description or doc.short_description or ""
+        }
+        
+        # Price summary
+        price_summary = {
+            "base_price": doc.price,
+            "compare_at_price": doc.compare_at_price,
+            "savings": round((doc.compare_at_price - doc.price), 2) if doc.compare_at_price and doc.compare_at_price > doc.price else 0,
+            "discount_percent": round(((doc.compare_at_price - doc.price) / doc.compare_at_price) * 100, 1) if doc.compare_at_price and doc.compare_at_price > doc.price else 0
+        }
+        
         product_data = {
             "id": doc.name,
             "title": doc.title,
@@ -261,66 +358,15 @@ def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **k
             "variants": variants,
             "attributes": attributes,
             "primary_image": doc.primary_image,
-            "primary_image_url": frappe.utils.get_url(doc.primary_image) if doc.primary_image else None,
+            "primary_image_url": _resolve_media_url(doc.primary_image),
             "images": images,
             "short_description": doc.short_description,
             "description": doc.description,
             "is_featured": doc.is_featured,
-            "seo": {
-                "title": doc.seo_meta_title or doc.title,
-                "description": doc.seo_meta_description or doc.short_description or ""
-            }
+            "seo": seo_data,
+            "price_summary": price_summary
         }
         
         return {"status": "success", "data": product_data}
     except Exception:
         return _safe_error("get_product_detail error")
-
-@frappe.whitelist(allow_guest=True)
-def get_categories():
-    """
-    Returns list of all active categories.
-    """
-    try:
-        categories = frappe.get_all(
-            "Product Category",
-            filters={"is_active": 1},
-            fields=["name", "category_name", "route_slug", "category_image", "parent_category", "description"],
-            order_by="sort_order asc, category_name asc"
-        )
-        for cat in categories:
-            if cat.get("category_image"):
-                cat["category_image_url"] = frappe.utils.get_url(cat["category_image"])
-            else:
-                cat["category_image_url"] = None
-        return {"status": "success", "data": categories}
-    except Exception:
-        return _safe_error()
-
-@frappe.whitelist(allow_guest=True)
-def get_brands():
-    """
-    Returns list of all active brands.
-    """
-    try:
-        brands = frappe.get_all(
-            "Product Brand",
-            filters={"is_active": 1},
-            fields=["name", "brand_name", "route_slug", "logo", "description"],
-            order_by="brand_name asc"
-        )
-        for b in brands:
-            if b.get("logo"):
-                b["logo_url"] = frappe.utils.get_url(b["logo"])
-            else:
-                b["logo_url"] = None
-        return {"status": "success", "data": brands}
-    except Exception:
-        return _safe_error()
-
-@frappe.whitelist(allow_guest=True)
-def get_featured_products(limit=8):
-    """
-    Returns featured products for homepage sliders/grids.
-    """
-    return get_products(page=1, limit=limit, is_featured=1, sort_by="recent")
