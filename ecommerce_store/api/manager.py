@@ -583,6 +583,7 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
     Updates order status and courier tracking info. If status becomes Cancelled, restores stock.
     """
     try:
+        throttle(limit=120, seconds=60)
         _check_admin_permission()
 
         if not frappe.db.exists("Store Order", order_id):
@@ -1440,6 +1441,7 @@ def get_store_users():
 def create_store_user(email, full_name=None, password=None, roles=None):
     """Create a store user and assign roles (admin only)."""
     try:
+        throttle(limit=20, seconds=60)
         _check_admin_permission()
         import json as _json
         email = (email or "").strip().lower()
@@ -1820,6 +1822,7 @@ def update_my_account(full_name=None, phone=None):
 @frappe.whitelist(methods=['POST'])
 def change_my_password(current_password, new_password):
     try:
+        throttle(limit=10, seconds=60)
         _check_admin_permission()
         if not new_password or len(str(new_password)) < 8:
             return {'status':'error','message':_('Password must be at least 8 characters')}
