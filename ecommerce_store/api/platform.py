@@ -74,6 +74,44 @@ def _control_site():
     )
 
 
+def _safe_sendmail(recipients, subject, message, **kwargs):
+    """
+    Send an email without ever breaking the caller.
+
+    OTP verification does not depend on the email actually arriving - the OTP is
+    already stored in the database before this is called. If there is no mail
+    server (local/dev setup), we log the failure and report it to the caller so
+    the frontend can fall back to showing the OTP in developer mode.
+    """
+    try:
+        frappe.sendmail(
+            recipients=recipients,
+            subject=subject,
+            message=message,
+            **kwargs,
+        )
+        return True
+    except Exception:
+        frappe.log_error(
+            title="platform sendmail failed",
+            message="To: {0}\nSubject: {1}\n{2}".format(
+                recipients, subject, frappe.get_traceback()
+            ),
+        )
+        return False
+
+
+def _dev_otp_payload(otp):
+    """
+    On developer-mode (local/IP) sites there is usually no SMTP server, so an
+    emailed OTP can never arrive. Return it in the API response so the signup /
+    reset flow still works. Never do this on a production site.
+    """
+    if frappe.conf.get("developer_mode"):
+        return otp
+    return None
+
+
 def _iter_store_sites():
     """
     Yield (site_name, site_config) for every site that has this ecommerce app.
@@ -362,17 +400,20 @@ def register_account(full_name, email, password, frontend_url=None):
             </div>
         </div>
         """
-        try:
-            frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
-        except Exception:
-            frappe.log_error(title="platform register_account sendmail error", message=frappe.get_traceback())
-            return {"status": "error", "message": _("Unable to send verification OTP right now. Please try again later.")}
+        mail_sent = _safe_sendmail(
+            recipients=[email], subject=subject, message=email_html, now=True
+        )
+        dev_otp = None if mail_sent else _dev_otp_payload(otp)
 
-        return {
+        response = {
             "status": "success",
             "message": _("Registration successful! An OTP has been sent to {0}. Please verify to activate your account.").format(email),
             "data": {"email": email, "full_name": full_name, "verified": False},
         }
+        if dev_otp:
+            response["data"]["dev_otp"] = dev_otp
+            response["message"] = _("Account created. Email delivery is not configured; verify with this OTP: {0}").format(dev_otp)
+        return response
     except Exception as e:
         if "Too many requests" in str(e):
             return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
@@ -603,7 +644,10 @@ def request_password_reset(email: str):
             <p style="font-size: 12px; color:#64748b;">If you did not request this, you can ignore this email.</p>
         </div>
         """
-        frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        dev_otp = None if mail_sent else _dev_otp_payload(otp)
+        if dev_otp:
+            return {"status": "success", "message": _("Email delivery is not configured. Use this OTP to reset your password: {0}").format(dev_otp), "dev_otp": dev_otp}
         return generic
     except Exception as e:
         if "Too many requests" in str(e):
@@ -710,7 +754,10 @@ def resend_verification(email: str):
             </div>
         </div>
         """
-        frappe.sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+        dev_otp = None if mail_sent else _dev_otp_payload(otp)
+        if dev_otp:
+            return {"status": "success", "message": _("Email delivery is not configured. Use this OTP: {0}").format(dev_otp), "dev_otp": dev_otp}
         return {"status": "success", "message": _("Verification OTP sent. Please check your inbox.")}
     except Exception as e:
         if "Too many requests" in str(e):
