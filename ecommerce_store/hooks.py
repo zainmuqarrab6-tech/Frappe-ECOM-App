@@ -40,3 +40,10 @@ doc_events = {
 
 # Headless mode: default web home page directs to Desk login
 home_page = "login"
+
+scheduler_events = {
+    "daily": [
+        "ecommerce_store.tasks.daily_low_stock_alert",
+        "ecommerce_store.tasks.hourly_abandoned_cart_reminders",
+    ],
+}

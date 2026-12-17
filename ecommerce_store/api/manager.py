@@ -578,9 +578,10 @@ def get_admin_orders(status=None, search=None, page=1, limit=20):
         return _safe_error(e, "manager api error")
 
 @frappe.whitelist()
-def update_order_status(order_id, status, tracking_courier=None, tracking_number=None):
+def update_order_status(order_id, status, tracking_courier=None, tracking_number=None, note=None):
     """
-    Updates order status and courier tracking info. If status becomes Cancelled, restores stock.
+    Updates order status and courier tracking info. Logs status history.
+    Terminal statuses (Cancelled/Returned/RTO) restore stock automatically.
     """
     try:
         throttle(limit=120, seconds=60)
@@ -590,26 +591,32 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
             return {"status": "error", "message": _("Order not found")}
 
         order = frappe.get_doc("Store Order", order_id)
-        valid_statuses = ["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled", "Returned"]
+        valid_statuses = ["Pending", "Confirmed", "Processing", "Packed", "Shipped", "Delivered", "Cancelled", "Returned", "RTO"]
         if status not in valid_statuses:
             return {"status": "error", "message": _("Invalid order status: {0}").format(status)}
 
         current = order.order_status or "Pending"
         allowed = {
-            "Pending": ["Confirmed","Processing","Cancelled","Shipped","Delivered","Returned"],
-            "Confirmed": ["Processing","Cancelled","Shipped","Delivered","Returned"],
-            "Processing": ["Shipped","Cancelled","Delivered","Returned"],
-            "Shipped": ["Delivered","Returned"],
+            "Pending": ["Confirmed", "Processing", "Packed", "Cancelled"],
+            "Confirmed": ["Processing", "Packed", "Cancelled"],
+            "Processing": ["Packed", "Shipped", "Cancelled"],
+            "Packed": ["Shipped", "Cancelled"],
+            "Shipped": ["Delivered", "Returned", "RTO"],
             "Delivered": ["Returned"],
             "Cancelled": [],
             "Returned": [],
+            "RTO": [],
         }
         if status != current and status not in allowed.get(current, []):
             return {"status": "error", "message": _(f"Cannot change order from {current} to {status}")}
 
         if status == "Cancelled" and order.order_status != "Cancelled":
-            order.cancel_order("Cancelled by Store Manager via Custom Dashboard")
+            order._status_note = note or "Cancelled by Store Manager"
+            order.cancel_order(note or "Cancelled by Store Manager via Dashboard")
         else:
+            order._status_note = note or ""
+            if status in ("Returned", "RTO") and order.order_status not in ("Returned", "RTO", "Cancelled"):
+                order._cancellation_reason = note or f"Order marked as {status}"
             order.order_status = status
             if tracking_courier is not None:
                 order.tracking_courier = tracking_courier
@@ -636,6 +643,91 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
     except Exception as e:
         return _safe_error(e, "manager api error")
 
+
+
+@frappe.whitelist()
+def get_order_status_log(order_id):
+    # Return status audit trail for an order.
+    try:
+        _check_admin_permission()
+        if not order_id or not frappe.db.exists("Store Order", order_id):
+            return {"status": "error", "message": _("Order not found")}
+        rows = frappe.get_all(
+            "Store Order Status Log",
+            filters={"parent": order_id, "parenttype": "Store Order"},
+            fields=["status", "previous_status", "changed_by", "changed_at", "note"],
+            order_by="idx asc",
+        )
+        return {"status": "success", "data": rows}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist()
+def get_order_print_data(order_id):
+    # Return order + store data for invoice/packing slip printing.
+    try:
+        _check_admin_permission()
+        if not order_id or not frappe.db.exists("Store Order", order_id):
+            return {"status": "error", "message": _("Order not found")}
+        order = frappe.get_doc("Store Order", order_id)
+        settings = {}
+        try:
+            s = frappe.get_single("Store Settings")
+            settings = {
+                "store_name": getattr(s, "store_name", "") or "",
+                "store_email": getattr(s, "store_email", "") or "",
+                "store_phone": getattr(s, "store_phone", "") or "",
+                "store_address": getattr(s, "store_address", "") or "",
+                "currency_symbol": getattr(s, "currency_symbol", "Rs") or "Rs",
+            }
+        except Exception:
+            settings = {"store_name": "Store", "currency_symbol": "Rs"}
+        return {"status": "success", "data": {"order": order.as_dict(), "store": settings}}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist()
+def print_order_slip(order_id, slip_type="invoice"):
+    # Simple printable invoice/packing slip HTML (Phase 1).
+    try:
+        _check_admin_permission()
+        if not order_id or not frappe.db.exists("Store Order", order_id):
+            frappe.throw(_("Order not found"))
+        order = frappe.get_doc("Store Order", order_id)
+        s = frappe.get_single("Store Settings")
+        currency = frappe.utils.escape_html(getattr(s, "currency_symbol", "Rs") or "Rs")
+        store_name = frappe.utils.escape_html(getattr(s, "store_name", "Store") or "Store")
+        title = "Packing Slip" if slip_type == "packing" else "Invoice"
+        rows = ""
+        for it in (order.items or []):
+            name = frappe.utils.escape_html(it.product_name or it.product or "")
+            qty = int(it.quantity or 0)
+            price = float(it.price or 0)
+            total = float(it.total or 0)
+            rows += f"<tr><td>{name}</td><td style='text-align:center'>{qty}</td><td style='text-align:right'>{currency} {price:,.2f}</td><td style='text-align:right'>{currency} {total:,.2f}</td></tr>"
+        html = f"""<!doctype html><html><head><meta charset='utf-8'><title>{title} {frappe.utils.escape_html(order.name)}</title>
+        <style>body{{font-family:Arial,sans-serif;margin:24px;color:#111}} table{{width:100%;border-collapse:collapse}} th,td{{padding:8px;border-bottom:1px solid #ddd;font-size:13px}} th{{text-align:left;background:#f8f8f8}} .muted{{color:#555;font-size:12px}} .total{{font-size:16px;font-weight:700}}</style></head>
+        <body>
+        <h2 style='margin:0'>{store_name}</h2><div class='muted'>{title}</div>
+        <hr/>
+        <p><b>Order:</b> {frappe.utils.escape_html(order.name)}<br/>
+        <b>Date:</b> {frappe.utils.escape_html(str(order.order_date or order.creation or ''))}<br/>
+        <b>Status:</b> {frappe.utils.escape_html(order.order_status or '')} / {frappe.utils.escape_html(order.payment_status or '')}<br/>
+        <b>Courier:</b> {frappe.utils.escape_html(order.tracking_courier or '-')} {frappe.utils.escape_html(order.tracking_number or '')}</p>
+        <p><b>Customer:</b> {frappe.utils.escape_html(order.customer_name or '')} ({frappe.utils.escape_html(order.customer_phone or '')})<br/>
+        <b>Address:</b> {frappe.utils.escape_html(order.shipping_address or '')}, {frappe.utils.escape_html(order.shipping_city or '')}</p>
+        <table><thead><tr><th>Item</th><th style='text-align:center'>Qty</th><th style='text-align:right'>Price</th><th style='text-align:right'>Total</th></tr></thead><tbody>{rows}</tbody></table>
+        <p style='text-align:right'>Subtotal: {currency} {float(order.subtotal or 0):,.2f}<br/>Shipping: {currency} {float(order.shipping_fee or 0):,.2f}<br/>Discount: {currency} {float(order.discount_amount or 0):,.2f}<br/>Tax: {currency} {float(order.tax_amount or 0):,.2f}<br/><span class='total'>Grand Total: {currency} {float(order.grand_total or 0):,.2f}</span></p>
+        <script>window.print()</script>
+        </body></html>"""
+        frappe.local.response["type"] = "html"
+        frappe.local.response["html"] = html
+        return html
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "print_order_slip failed")
+        frappe.throw(_("Could not generate print slip"))
 
 @frappe.whitelist(methods=["POST"])
 def update_order_details(order_id, customer_name=None, customer_phone=None, customer_email=None, shipping_address=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, customer_notes=None, tracking_courier=None, tracking_number=None):
@@ -1462,8 +1554,11 @@ def create_store_user(email, full_name=None, password=None, roles=None):
         if isinstance(roles, str):
             try: roles = _json.loads(roles)
             except Exception: roles = [r.strip() for r in roles.split(',') if r.strip()]
-        allowed = {"Store Administrator","System Manager","Sales User","Stock User","Accounts User","Support User"}
+        allowed = {"Store Administrator","System Manager","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
         roles = [r for r in (roles or []) if r in allowed] or ["Sales User"]
+        for r in roles:
+            if not frappe.db.exists("Role", r):
+                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":1}).insert(ignore_permissions=True)
 
         if frappe.db.exists("User", email):
             return {"status":"error","message":_("User already exists")}
@@ -1500,10 +1595,13 @@ def set_store_user_roles(user, roles=None):
             return {"status":"error","message":_("Administrator roles cannot be changed here")}
         if user == frappe.session.user:
             return {"status":"error","message":_("You cannot change your own permissions.")}
-        allowed = {"Store Administrator","System Manager","Sales User","Stock User","Accounts User","Support User"}
+        allowed = {"Store Administrator","System Manager","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
         roles = [r for r in (roles or []) if r in allowed]
         if not roles:
             roles = ["Store Administrator"]
+        for r in roles:
+            if not frappe.db.exists("Role", r):
+                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":1}).insert(ignore_permissions=True)
         doc = frappe.get_doc("User", user)
         doc.set("roles", [])
         for r in roles:
@@ -1558,19 +1656,29 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
         if doc.restock and not int(doc.get('restocked') or 0) and doc.status in ('QC Passed', 'Refunded', 'Replaced', 'Closed'):
             order_doc = frappe.get_doc('Store Order', order)
             for item in (order_doc.items or []):
-                if item.product and frappe.db.exists('Store Product', item.product):
-                    p = frappe.get_doc('Store Product', item.product)
+                if item.product and frappe.db.exists('Product', item.product):
+                    p = frappe.get_doc('Product', item.product)
+                    if not getattr(p, 'track_inventory', 0):
+                        continue
                     old_stock = float(p.stock_quantity or 0)
                     qty = float(item.quantity or 0)
-                    new_stock = old_stock + qty
-                    p.stock_quantity = new_stock
+                    restored_variant = False
+                    if getattr(p, 'has_variants', 0) and getattr(p, 'variants', None):
+                        for v in p.variants:
+                            if (item.sku and v.sku == item.sku) or (item.attributes_summary and v.title == item.attributes_summary):
+                                v.stock_quantity = int(v.stock_quantity or 0) + int(qty)
+                                restored_variant = True
+                                break
+                    if not restored_variant:
+                        p.stock_quantity = old_stock + qty
+                    p.is_in_stock = 1
                     p.save(ignore_permissions=True)
                     try:
                         frappe.get_doc({
                             'doctype': 'Stock Adjustment',
                             'product': item.product,
                             'old_stock': old_stock,
-                            'new_stock': new_stock,
+                            'new_stock': float(p.stock_quantity or 0),
                             'quantity_change': qty,
                             'reason': f'RMA Restock ({doc.name or "new"})',
                             'adjusted_by': frappe.session.user,
@@ -2240,3 +2348,76 @@ def delete_page(name):
         return {"status": "success", "message": "Page deleted."}
     except Exception as e:
         _safe_error(e, "delete_page")
+
+
+# ==========================================
+# PHASE 3: ABANDONED CART RECOVERY
+# ==========================================
+
+@frappe.whitelist()
+def get_abandoned_carts(hours=24, limit=100):
+    try:
+        _check_admin_permission()
+        hours = int(hours or 24)
+        rows = frappe.db.sql("""
+            select c.name, c.cart_id, c.customer, c.total, c.modified,
+                   cu.customer_name, cu.email, cu.phone,
+                   (select count(*) from `tabStore Cart Item` i where i.parent=c.name) as item_count
+            from `tabStore Cart` c
+            left join `tabStore Customer` cu on cu.name = c.customer
+            where c.modified <= (now() - interval %s hour)
+              and exists (select 1 from `tabStore Cart Item` i where i.parent=c.name)
+            order by c.modified desc
+            limit %s
+        """, (hours, int(limit or 100)), as_dict=True)
+        return {"status":"success","data": rows, "hours": hours}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist(methods=["POST"])
+def send_abandoned_cart_reminders(hours=24, limit=50):
+    try:
+        _check_admin_permission()
+        hours = int(hours or 24)
+        rows = frappe.db.sql("""
+            select c.name, c.cart_id, c.total, cu.customer_name, cu.email
+            from `tabStore Cart` c
+            left join `tabStore Customer` cu on cu.name = c.customer
+            where c.modified <= (now() - interval %s hour)
+              and cu.email is not null and cu.email != ''
+              and exists (select 1 from `tabStore Cart Item` i where i.parent=c.name)
+            order by c.modified desc
+            limit %s
+        """, (hours, int(limit or 50)), as_dict=True)
+        sent = []
+        for r in rows:
+            try:
+                subject = _("You left items in your cart")
+                msg = f"<p>Hi {frappe.utils.escape_html(r.customer_name or 'there')},</p><p>You still have items in your cart. Complete your order before they sell out.</p><p><b>Cart total:</b> {r.total}</p>"
+                frappe.sendmail(recipients=[r.email], subject=subject, message=msg, now=True)
+                sent.append(r.email)
+            except Exception:
+                pass
+        frappe.db.commit()
+        return {"status":"success","sent_count": len(sent), "sent": sent}
+    except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist()
+def get_low_stock_products(limit=50):
+    try:
+        _check_admin_permission()
+        settings = frappe.get_single("Store Settings")
+        threshold = int(getattr(settings, "low_stock_threshold", 5) or 5)
+        rows = frappe.get_all(
+            "Product",
+            filters={"track_inventory": 1, "is_active": 1, "stock_quantity": ["<=", threshold]},
+            fields=["name","title","sku","stock_quantity","price","cost_price"],
+            order_by="stock_quantity asc",
+            limit_page_length=int(limit or 50),
+        )
+        return {"status":"success","data": rows, "threshold": threshold}
+    except Exception as e:
+        return _safe_error(e, "manager api error")

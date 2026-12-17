@@ -43,7 +43,9 @@
   "sec_fulfillment",
   "tracking_courier",
   "tracking_number",
-  "customer_notes"
+  "customer_notes",
+  "sec_status_logs",
+  "status_logs"
  ],
  "fields": [
   {
@@ -72,7 +74,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Order Status",
-   "options": "Pending\nConfirmed\nProcessing\nShipped\nDelivered\nCancelled",
+   "options": "Pending\nConfirmed\nProcessing\nPacked\nShipped\nDelivered\nReturned\nRTO\nCancelled",
    "reqd": 1
   },
   {
@@ -82,7 +84,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Payment Status",
-   "options": "Unpaid\nPaid\nFailed\nRefunded",
+   "options": "Unpaid\nPaid\nPartially Paid\nFailed\nRefunded",
    "reqd": 1
   },
   {
@@ -265,6 +267,18 @@
    "fieldname": "refund_note",
    "fieldtype": "Small Text",
    "label": "Refund Note"
+  },
+  {
+   "fieldname": "sec_status_logs",
+   "fieldtype": "Section Break",
+   "label": "Status History"
+  },
+  {
+   "fieldname": "status_logs",
+   "fieldtype": "Table",
+   "label": "Status Logs",
+   "options": "Store Order Status Log",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,

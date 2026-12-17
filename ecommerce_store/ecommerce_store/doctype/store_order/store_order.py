@@ -4,20 +4,47 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import now_datetime
+
+TERMINAL_RESTORE_STATUSES = {"Cancelled", "Returned", "RTO"}
 
 
 class StoreOrder(Document):
     def after_insert(self):
         # Auto-deduct inventory across all channels (Desk UI & Headless APIs)
-        if self.order_status != "Cancelled":
+        if self.order_status not in TERMINAL_RESTORE_STATUSES:
             self.deduct_inventory()
+        self.log_status_change(previous_status=None, status=self.order_status or "Pending", note="Order created")
+        # save log row appended during after_insert
+        if self.flags.get("status_logged"):
+            frappe.db.sql("""DELETE FROM `tabStore Order Status Log` WHERE parent=%s AND parenttype='Store Order'""", (self.name,))
+            for row in self.get("status_logs") or []:
+                row.parent = self.name
+                row.parenttype = "Store Order"
+                row.parentfield = "status_logs"
+                row.db_insert()
 
     def before_save(self):
-        # Auto-detect transition to Cancelled (handles both Desk UI save and cancel_order API)
+        # Auto-detect transition to terminal restore statuses
         if not self.is_new():
             old_status = frappe.db.get_value("Store Order", self.name, "order_status")
-            if old_status and old_status != "Cancelled" and self.order_status == "Cancelled":
-                self.restore_inventory_and_stats(reason=getattr(self, "_cancellation_reason", None) or "Order status set to Cancelled")
+            if old_status and old_status != self.order_status:
+                self.log_status_change(previous_status=old_status, status=self.order_status, note=getattr(self, "_status_note", None))
+            if old_status and old_status not in TERMINAL_RESTORE_STATUSES and self.order_status in TERMINAL_RESTORE_STATUSES:
+                # prevent double restore
+                if not self.flags.get("inventory_restored"):
+                    self.restore_inventory_and_stats(reason=getattr(self, "_cancellation_reason", None) or f"Order status changed to {self.order_status}")
+                    self.flags.inventory_restored = True
+
+    def log_status_change(self, previous_status, status, note=None):
+        self.append("status_logs", {
+            "previous_status": previous_status or "",
+            "status": status or "",
+            "changed_by": frappe.session.user or "System",
+            "changed_at": now_datetime(),
+            "note": (note or "")[:140],
+        })
+        self.flags.status_logged = True
 
     def deduct_inventory(self):
         """
@@ -65,10 +92,11 @@ class StoreOrder(Document):
         Manually trigger cancellation of an order:
         Restores stock quantities, decrements coupon usage, and adjusts customer stats.
         """
-        if self.order_status == "Cancelled":
-            frappe.throw(_("This order is already cancelled."))
+        if self.order_status in TERMINAL_RESTORE_STATUSES:
+            frappe.throw(_("This order is already {0}.").format(self.order_status))
 
         self._cancellation_reason = reason or "Admin cancelled order"
+        self._status_note = reason or "Admin cancelled order"
         self.order_status = "Cancelled"
         if reason:
             self.customer_notes = ((self.customer_notes or "") + f"\n[Cancellation Reason: {reason}]").strip()
@@ -111,10 +139,10 @@ class StoreOrder(Document):
 
             prod.add_comment(
                 "Info",
-                _("Restored {0} unit(s) due to Order Cancellation {1} ({2}). Stock: {3} &rarr; {4}").format(
+                _("Restored {0} unit(s) due to Order {2} {1}. Stock: {3} &rarr; {4}").format(
                     restore_qty,
                     f"<a href='/app/store-order/{self.name}'><b>{self.name}</b></a>",
-                    reason or "Cancelled",
+                    self.order_status or "Cancelled",
                     old_stock,
                     prod.stock_quantity
                 )
@@ -143,5 +171,5 @@ class StoreOrder(Document):
         # 4. Add audit comment on the order itself
         self.add_comment(
             "Info",
-            _("Order cancelled. Inventory restored for all line items. Reason: {0}").format(reason or "N/A")
+            _("Order {0}. Inventory restored for all line items. Reason: {1}").format(self.order_status, reason or "N/A")
         )
