@@ -404,6 +404,8 @@ def register_account(full_name, email, password, frontend_url=None):
             recipients=[email], subject=subject, message=email_html, now=True
         )
         dev_otp = None if mail_sent else _dev_otp_payload(otp)
+        if (not mail_sent) and (not dev_otp):
+            return {"status": "error", "message": _("Unable to send verification OTP right now. Please configure Outgoing Email/SMTP, or enable developer mode for local testing.")}
 
         response = {
             "status": "success",
@@ -648,6 +650,8 @@ def request_password_reset(email: str):
         dev_otp = None if mail_sent else _dev_otp_payload(otp)
         if dev_otp:
             return {"status": "success", "message": _("Email delivery is not configured. Use this OTP to reset your password: {0}").format(dev_otp), "dev_otp": dev_otp}
+        if not mail_sent:
+            return {"status": "error", "message": _("Could not send OTP right now. Please configure Outgoing Email/SMTP.")}
         return generic
     except Exception as e:
         if "Too many requests" in str(e):
@@ -758,6 +762,8 @@ def resend_verification(email: str):
         dev_otp = None if mail_sent else _dev_otp_payload(otp)
         if dev_otp:
             return {"status": "success", "message": _("Email delivery is not configured. Use this OTP: {0}").format(dev_otp), "dev_otp": dev_otp}
+        if not mail_sent:
+            return {"status": "error", "message": _("Could not send verification OTP right now. Please configure Outgoing Email/SMTP.")}
         return {"status": "success", "message": _("Verification OTP sent. Please check your inbox.")}
     except Exception as e:
         if "Too many requests" in str(e):
