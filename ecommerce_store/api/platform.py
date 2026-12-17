@@ -112,16 +112,20 @@ def _dev_otp_payload(otp):
     return None
 
 
-def _iter_store_sites():
+def _iter_store_sites(include_control=False):
     """
     Yield (site_name, site_config) for every site that has this ecommerce app.
 
     This replaces a central "stores" table: the filesystem is the source of
     truth, so existing stores are discovered automatically.
+
+    Control site is the platform/main app (not a tenant store), so it is
+    skipped by default.
     """
     sites_dir = _sites_path()
     if not os.path.isdir(sites_dir):
         return
+    control = _control_site()
 
     for item in sorted(os.listdir(sites_dir)):
         config_path = os.path.join(sites_dir, item, "site_config.json")
@@ -135,6 +139,8 @@ def _iter_store_sites():
 
         installed = config.get("installed_apps") or []
         if STORE_APP in installed and config.get("db_name"):
+            if not include_control and item == control:
+                continue
             yield item, config
 
 
