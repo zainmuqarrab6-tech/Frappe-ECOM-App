@@ -25,10 +25,16 @@ def main():
         doc = frappe.get_doc("User", user)
         if not int(doc.enabled or 0):
             raise RuntimeError("User disabled")
-        frappe.local.login_manager.login_as(user)
-        frappe.local.session_obj.db_insert()
+
+        # Minimal request context for Session
+        frappe.local.form_dict = frappe._dict()
+        frappe.local.request = type('R', (), {'path': '/', 'method': 'POST', 'headers': {}, 'cookies': {}})()
+        frappe.set_user(user)
+        from frappe.sessions import Session
+        session_obj = Session(user=user, resume=False)
+        session_obj.start()
         frappe.db.commit()
-        sid = frappe.session.sid
+        sid = session_obj.sid
         print(json.dumps({"sid": sid, "user": user, "full_name": doc.full_name or user}))
     finally:
         frappe.destroy()

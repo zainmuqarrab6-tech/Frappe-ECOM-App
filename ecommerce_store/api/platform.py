@@ -52,6 +52,7 @@ GENERIC_AUTH_ERROR = _("Email or password is incorrect.")
 
 def _ensure_registry_table():
     """Control-site registry so login/list never scans every tenant DB."""
+    frappe.db.commit()
     frappe.db.sql("""
         CREATE TABLE IF NOT EXISTS `tabStore Registry` (
             `site_name` VARCHAR(190) PRIMARY KEY,
@@ -588,8 +589,7 @@ def login(usr, pwd):
     """
     Step 3: log in with email + password only.
 
-    No store name is needed from the user. We find the stores that belong to
-    this email and return them; the frontend then opens the right one.
+    Creates a control-site Frappe session (used by gateway/BFF) and returns stores.
     """
     try:
         throttle(15, 60)
@@ -608,6 +608,12 @@ def login(usr, pwd):
             # Same message for "wrong password" and "no account" so attackers
             # cannot discover which emails are registered.
             return {"status": "error", "message": GENERIC_AUTH_ERROR}
+
+        # Create real control-site session (not Guest).
+        from frappe.auth import LoginManager
+        if not getattr(frappe.local, "login_manager", None):
+            frappe.local.login_manager = LoginManager()
+        frappe.local.login_manager.login_as(email)
 
         stores = _user_stores(email)
         return {
@@ -636,6 +642,7 @@ def login(usr, pwd):
 
 
 def _ensure_provision_job_table():
+    frappe.db.commit()
     frappe.db.sql("""
         CREATE TABLE IF NOT EXISTS `tabStore Provision Job` (
             `job_id` VARCHAR(140) PRIMARY KEY,
@@ -665,9 +672,11 @@ def _set_provision_job(job_id, **fields):
     frappe.db.commit()
 
 
-def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_password, admin_full_name):
+def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_password_enc, admin_full_name):
     from ecommerce_store.api.provisioner import _provision_store
+    from frappe.utils.password import decrypt as _dec
     try:
+        admin_password = _dec(admin_password_enc)
         _set_provision_job(job_id, status='running', message='Creating your store...')
         result = _provision_store(
             store_name=(store_name or '').strip(),
@@ -699,6 +708,21 @@ def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_passwor
     except Exception:
         frappe.log_error(title='provision job failed', message=frappe.get_traceback())
         _set_provision_job(job_id, status='failed', message='Store creation failed. Please try again.')
+
+
+@frappe.whitelist()
+def my_stores(email=None):
+    """Return stores for the logged-in control-site user (registry-backed)."""
+    session_user = (frappe.session.user or "").strip().lower()
+    requested = (email or session_user).strip().lower()
+    if session_user in ("administrator",) or "System Manager" in frappe.get_roles():
+        target = requested or session_user
+    else:
+        if not session_user or session_user == "guest":
+            frappe.throw(_("Authentication required."), frappe.AuthenticationError)
+        target = session_user
+    stores = _user_stores(target)
+    return {"status": "success", "data": stores, "email": target}
 
 
 @frappe.whitelist(allow_guest=True)
@@ -742,6 +766,7 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
         )
         frappe.db.commit()
 
+        from frappe.utils.password import encrypt as _enc
         frappe.enqueue(
             "ecommerce_store.api.platform._run_provision_job",
             queue="long",
@@ -750,7 +775,7 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
             store_name=store_name,
             subdomain=availability.get("subdomain"),
             admin_email=email,
-            admin_password=password,
+            admin_password_enc=_enc(password),
             admin_full_name=(admin_full_name or full_name or store_name or "").strip(),
         )
 
@@ -812,6 +837,7 @@ def get_store_provisioning_status(job_id=None):
     return {"status": "success", "data": data}
 
 def _ensure_password_reset_otp_table():
+    frappe.db.commit()
     frappe.db.sql("""
         CREATE TABLE IF NOT EXISTS `tabPassword Reset OTP` (
             `email` VARCHAR(140) PRIMARY KEY,

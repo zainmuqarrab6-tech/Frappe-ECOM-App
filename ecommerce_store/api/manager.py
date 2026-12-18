@@ -1383,11 +1383,11 @@ def create_store_user(email, full_name=None, password=None, roles=None):
         if isinstance(roles, str):
             try: roles = _json.loads(roles)
             except Exception: roles = [r.strip() for r in roles.split(',') if r.strip()]
-        allowed = {"Store Administrator","System Manager","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
+        allowed = {"Store Administrator","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
         roles = [r for r in (roles or []) if r in allowed] or ["Sales User"]
         for r in roles:
             if not frappe.db.exists("Role", r):
-                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":1}).insert(ignore_permissions=True)
+                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":0}).insert(ignore_permissions=True)
 
         if frappe.db.exists("User", email):
             return {"status":"error","message":_("User already exists")}
@@ -1424,13 +1424,13 @@ def set_store_user_roles(user, roles=None):
             return {"status":"error","message":_("Administrator roles cannot be changed here")}
         if user == frappe.session.user:
             return {"status":"error","message":_("You cannot change your own permissions.")}
-        allowed = {"Store Administrator","System Manager","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
+        allowed = {"Store Administrator","Warehouse Manager","Packer","Accountant","Sales User","Stock User","Accounts User","Support User"}
         roles = [r for r in (roles or []) if r in allowed]
         if not roles:
             roles = ["Store Administrator"]
         for r in roles:
             if not frappe.db.exists("Role", r):
-                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":1}).insert(ignore_permissions=True)
+                frappe.get_doc({"doctype":"Role","role_name":r,"desk_access":0}).insert(ignore_permissions=True)
         doc = frappe.get_doc("User", user)
         doc.set("roles", [])
         for r in roles:
