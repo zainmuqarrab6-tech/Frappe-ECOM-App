@@ -1,13 +1,10 @@
 import frappe
 from frappe import _
 from ecommerce_store.api.rate_limit_utils import throttle
-from frappe.sessions import get_csrf_token, get_expiry_in_seconds
+from frappe.sessions import get_csrf_token as frappe_get_csrf_token, get_expiry_in_seconds
 from frappe.utils.password import update_password
-from frappe.utils import now_datetime, get_datetime
-import secrets
 
 GENERIC_ERROR = _("An unexpected error occurred. Please try again.")
-ADMIN_VERIFICATION_EXPIRY_HOURS = 24
 
 
 def _check_admin_permission():
@@ -97,14 +94,13 @@ def admin_login(usr, pwd):
         if isinstance(getattr(frappe.local, "response", None), dict):
             frappe.local.response.pop("session_expired", None)
 
-        # The SPA lives on another origin (Vite preview) and runs behind a
-        # proxy, so it cannot read the CSRF token from the desk HTML. Expose
-        # it as a readable cookie; the client mirrors it in the
-        # X-Frappe-CSRF-Token header for authenticated POSTs.
+        # The SPA runs behind the same-origin /api proxy, so it cannot read the
+        # CSRF token from Desk HTML. Mirror it in a readable cookie; the client
+        # sends it back in X-Frappe-CSRF-Token for unsafe requests.
         try:
             frappe.local.cookie_manager.set_cookie(
                 "csrf_token",
-                get_csrf_token(),
+                frappe_get_csrf_token(),
                 max_age=get_expiry_in_seconds(),
                 httponly=False,
                 samesite="Lax",
@@ -122,29 +118,8 @@ def admin_login(usr, pwd):
                 "message": _("Access denied: This account does not have store manager privileges.")
             }
 
-        # Issue/reuse per-site API token so Merchant Portal stays authenticated
-        # even if another Frappe tab (e.g. Desk on :8000) overwrites the `sid` cookie.
-        auth_token = None
-        try:
-            u_doc = frappe.get_doc("User", user)
-            api_key = u_doc.api_key
-            api_secret = None
-            if api_key:
-                try:
-                    api_secret = u_doc.get_password("api_secret")
-                except Exception:
-                    api_secret = None
-            if not api_key or not api_secret:
-                api_key = frappe.generate_hash(length=15)
-                api_secret = frappe.generate_hash(length=15)
-                u_doc.api_key = api_key
-                u_doc.api_secret = api_secret
-                u_doc.save(ignore_permissions=True)
-                frappe.db.commit()
-            auth_token = f"{api_key}:{api_secret}"
-        except Exception:
-            frappe.log_error(title="admin_login token generation", message=frappe.get_traceback())
-
+        # Session-only auth: the HttpOnly `sid` cookie is the credential.
+        # No API key/secret is generated or returned to the browser.
         return {
             "status": "success",
             "message": _("Welcome back! Manager authenticated."),
@@ -152,8 +127,6 @@ def admin_login(usr, pwd):
                 "user": user,
                 "full_name": frappe.db.get_value("User", user, "full_name") or user,
                 "role": "Store Administrator",
-                "session_id": frappe.session.sid,
-                "auth_token": auth_token,
             }
         }
     except frappe.AuthenticationError:
@@ -171,6 +144,46 @@ def admin_login(usr, pwd):
             frappe.log_error(title="manager api rate/security", message=frappe.get_traceback())
             return {"status": "error", "message": e.args[0] if e.args else _("Too many requests. Please try again later.")}
         return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def get_csrf_token():
+    """
+    Give the SPA the CSRF token tied to the current site session.
+
+    The token is already stored in the session; this endpoint only reads it.
+    It is not an auth token and cannot be used without the session cookie.
+    """
+    token = frappe_get_csrf_token()
+    if getattr(frappe.local, "cookie_manager", None):
+        frappe.local.cookie_manager.set_cookie(
+            "csrf_token",
+            token,
+            max_age=get_expiry_in_seconds(),
+            httponly=False,
+            samesite="Lax",
+        )
+    return {"status": "success", "csrf_token": token}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def logout():
+    """
+    Revoke every session of the current user on this store site, then clear
+    cookies. Logging out must invalidate server-side sessions, not just hide
+    the dashboard in the browser.
+    """
+    try:
+        user = frappe.session.user
+        if user and user != "Guest":
+            from frappe.sessions import clear_sessions
+            clear_sessions(user, force=True)
+        frappe.local.login_manager.logout()
+        frappe.db.commit()
+        return {"status": "success", "message": _("Logged out successfully.")}
+    except Exception:
+        return _safe_error(None, "manager logout error")
+
 
 @frappe.whitelist()
 def setup_hostinger_email(pwd=None):
@@ -223,190 +236,6 @@ def setup_hostinger_email(pwd=None):
         }
     except Exception:
         return _safe_error(None, "setup_hostinger_email error")
-
-@frappe.whitelist(allow_guest=True)
-def admin_signup(full_name, email, password, phone=None, frontend_url=None, **kwargs):
-    """
-    Registers a new store administrator request.
-    Creates disabled Frappe User and dispatches email verification link.
-    Security: does NOT return verification token/URL in API response.
-    """
-    try:
-        throttle(10, 3600)
-        full_name = (full_name or "").strip()
-        email = (email or "").strip().lower()
-        password = (password or "").strip()
-
-        if not full_name or not email or not password:
-            return {"status": "error", "message": _("Full Name, Email and Password are required.")}
-
-        if len(password) < 8:
-            return {"status": "error", "message": _("Password must be at least 8 characters long.")}
-
-        _ensure_admin_verification_table()
-
-        # Check existing user
-        if frappe.db.exists("User", email):
-            roles = frappe.get_roles(email)
-            if "System Manager" in roles:
-                return {
-                    "status": "error",
-                    "message": _("An administrator account with this email already exists. Please log in.")
-                }
-            update_password(email, password)
-        else:
-            user = frappe.get_doc({
-                "doctype": "User",
-                "email": email,
-                "first_name": full_name,
-                "enabled": 0,
-                "user_type": "System User",
-                "send_welcome_email": 0
-            })
-            user.insert(ignore_permissions=True)
-            update_password(email, password)
-
-        token = secrets.token_urlsafe(32)
-        now = now_datetime()
-        expires_at = frappe.utils.add_to_date(now, hours=ADMIN_VERIFICATION_EXPIRY_HOURS)
-
-        frappe.db.sql("""
-            INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
-            VALUES (%s, %s, %s, %s, %s, 0)
-            ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
-        """, (email, token, full_name, now, expires_at, token, full_name, now, expires_at))
-        frappe.db.commit()
-
-        # Build verification URL from trusted origin only
-        base_url = None
-        candidate = (frontend_url or "").strip().rstrip("/")
-        if _is_allowed_frontend_url(candidate):
-            base_url = candidate
-        else:
-            origin = (frappe.get_request_header("Origin") or "").strip().rstrip("/")
-            referer = (frappe.get_request_header("Referer") or "").strip()
-            if _is_allowed_frontend_url(origin):
-                base_url = origin
-            elif referer:
-                from urllib.parse import urlparse
-                parsed = urlparse(referer)
-                ref_origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
-                if _is_allowed_frontend_url(ref_origin):
-                    base_url = ref_origin
-
-        if not base_url:
-            base_url = (frappe.conf.get("frontend_url") or frappe.utils.get_url()).strip().rstrip("/")
-
-        verification_url = f"{base_url}/#verify-admin?token={token}"
-
-        subject = _("Verify your Store Administrator Account")
-        email_html = f"""
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
-            <div style="padding: 8px 0; color: #334155;">
-                <p style="font-size: 16px;">Hello <strong>{frappe.utils.escape_html(full_name)}</strong>,</p>
-                <p>An administrator registration request was submitted for this email.</p>
-                <p>Click the button below to verify and activate your administrator access. This link expires in {ADMIN_VERIFICATION_EXPIRY_HOURS} hours.</p>
-                <div style="text-align: center; margin: 30px 0;">
-                    <a href="{verification_url}" style="background-color: #4f46e5; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 15px; display: inline-block;">
-                        Verify &amp; Activate Administrator Account
-                    </a>
-                </div>
-                <p style="font-size: 12px; color: #64748b; word-break: break-all;">{verification_url}</p>
-            </div>
-        </div>
-        """
-        try:
-            frappe.sendmail(
-                recipients=[email],
-                subject=subject,
-                message=email_html,
-                now=True
-            )
-        except Exception:
-            frappe.log_error(title="admin_signup sendmail error", message=frappe.get_traceback())
-            return {"status": "error", "message": _("Unable to send verification email right now. Please try again later.")}
-
-        return {
-            "status": "success",
-            "message": _("Registration successful! A verification email has been sent to {0}. Please verify to activate administrator access.").format(email),
-            "data": {
-                "email": email,
-                "full_name": full_name
-            }
-        }
-    except Exception:
-        return _safe_error(None, "admin_signup error")
-
-@frappe.whitelist(allow_guest=True)
-def verify_admin_email(token):
-    """
-    Verifies token, enables Frappe User, assigns System Manager role.
-    Token must be unverified and unexpired.
-    """
-    try:
-        throttle(20, 3600)
-        token = (token or "").strip()
-        if not token:
-            return {"status": "error", "message": _("Verification token is required.")}
-
-        _ensure_admin_verification_table()
-        records = frappe.db.sql("""
-            SELECT email, full_name, verified, expires_at
-            FROM `tabAdmin Verification`
-            WHERE token = %s
-            LIMIT 1
-        """, (token,), as_dict=True)
-
-        if not records:
-            return {"status": "error", "message": _("Invalid or expired verification token.")}
-
-        rec = records[0]
-        if int(rec.get("verified") or 0) == 1:
-            return {"status": "error", "message": _("This verification link has already been used.")}
-
-        expires_at = rec.get("expires_at")
-        if expires_at and get_datetime(expires_at) < now_datetime():
-            return {"status": "error", "message": _("Verification token has expired. Please sign up again.")}
-
-        email = rec["email"]
-        full_name = rec["full_name"]
-
-        if not frappe.db.exists("User", email):
-            return {"status": "error", "message": _("User account not found for this verification.")}
-
-        user = frappe.get_doc("User", email)
-        user.enabled = 1
-        user.save(ignore_permissions=True)
-
-        user.add_roles("System Manager")
-
-        if not frappe.db.exists("Store Customer", {"email": email}):
-            cust = frappe.get_doc({
-                "doctype": "Store Customer",
-                "customer_name": full_name or user.first_name,
-                "email": email,
-                "user": user.name
-            })
-            cust.insert(ignore_permissions=True)
-
-        frappe.db.sql("""
-            UPDATE `tabAdmin Verification`
-            SET verified = 1, token = CONCAT('used_', UNIX_TIMESTAMP(), '_', SHA2(RAND(), 128))
-            WHERE email = %s
-        """, (email,))
-        frappe.db.commit()
-
-        return {
-            "status": "success",
-            "message": _("Administrator account verified successfully. You can now log in."),
-            "data": {
-                "email": email,
-                "full_name": full_name or user.first_name,
-                "verified": True
-            }
-        }
-    except Exception:
-        return _safe_error(None, "verify_admin_email error")
 
 @frappe.whitelist()
 def get_admin_stats():

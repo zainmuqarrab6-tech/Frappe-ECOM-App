@@ -39,7 +39,9 @@ STORE_OWNER_ROLE = "Store Owner"
 # A user is considered a real store manager only if they have one of these.
 # Fresh platform accounts get only "Store Owner", so they are NOT listed as
 # a store until they actually create one.
-STORE_ADMIN_ROLES = {"System Manager", "Store Administrator"}
+# Tenant owners are Store Administrator only. "System Manager" is Desk-wide
+# power and must never be granted to a store owner.
+STORE_ADMIN_ROLES = {"Store Administrator"}
 
 GENERIC_AUTH_ERROR = _("Email or password is incorrect.")
 
@@ -110,6 +112,57 @@ def _dev_otp_payload(otp):
     if frappe.conf.get("developer_mode"):
         return otp
     return None
+
+
+def _send_verification_otp(email, full_name):
+    """
+    Create/store a fresh 6-digit OTP and email it.
+
+    This helper never touches a user's password. It is safe to call for an
+    existing but not-yet-verified account: the user just gets a new OTP.
+    """
+    from ecommerce_store.api.manager import _ensure_admin_verification_table
+
+    _ensure_admin_verification_table()
+    otp = str(secrets.randbelow(900000) + 100000)
+    now = now_datetime()
+    expires_at = add_to_date(now, minutes=10)
+
+    frappe.db.sql(
+        """
+        INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
+        VALUES (%s, %s, %s, %s, %s, 0)
+        ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
+        """,
+        (email, otp, full_name, now, expires_at, otp, full_name, now, expires_at),
+    )
+    frappe.db.commit()
+
+    subject = _("Your account verification OTP")
+    email_html = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+        <div style="padding: 8px 0; color: #334155;">
+            <p style="font-size: 16px;">Hello <strong>{frappe.utils.escape_html(full_name)}</strong>,</p>
+            <p>Use this OTP to verify your account. It expires in 10 minutes.</p>
+            <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color:#0f172a; margin: 20px 0;">{otp}</div>
+            <p style="font-size: 12px; color:#64748b;">If you did not request this, you can ignore this email.</p>
+        </div>
+    </div>
+    """
+    mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
+    dev_otp = None if mail_sent else _dev_otp_payload(otp)
+    if not mail_sent and not dev_otp:
+        return {
+            "status": "error",
+            "message": _("Unable to send verification OTP right now. Please configure Outgoing Email/SMTP, or enable developer mode for local testing."),
+        }
+
+    data = {"email": email, "full_name": full_name, "verified": False}
+    message = _("Registration successful! An OTP has been sent to {0}. Please verify to activate your account.").format(email)
+    if dev_otp:
+        data["dev_otp"] = dev_otp
+        message = _("Account verification OTP: {0}").format(dev_otp)
+    return {"status": "success", "message": message, "data": data}
 
 
 def _iter_store_sites(include_control=False):
@@ -327,9 +380,11 @@ def _authenticate(email, password):
 @frappe.whitelist(allow_guest=True)
 def register_account(full_name, email, password, frontend_url=None):
     """
-    Step 1 of the Shopify journey: create an account (disabled until email
-    verified). A verification email is sent; the account is activated only
-    after the user clicks the link. No store is created here.
+    Step 1 of the Shopify journey: create an account (disabled until OTP
+    verification). No store is created here.
+
+    Guest flows NEVER change an existing user's password. An enabled account
+    is told to log in; an existing unverified account simply gets a fresh OTP.
     """
     try:
         throttle(10, 3600)
@@ -340,88 +395,49 @@ def register_account(full_name, email, password, frontend_url=None):
 
         if not full_name or not email or not password:
             return {"status": "error", "message": _("Name, email and password are required.")}
-
         if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
             return {"status": "error", "message": _("Please enter a valid email address.")}
-
         if len(password) < 8:
             return {"status": "error", "message": _("Password must be at least 8 characters.")}
 
-        # Reuse the admin verification table.
-        from ecommerce_store.api.manager import _ensure_admin_verification_table
-        _ensure_admin_verification_table()
-
-        # Ensure the Store Owner role exists BEFORE assigning it to a new user,
-        # otherwise user creation can fail on a fresh control site.
+        # Control-site accounts are "Store Owner" only; tenant owners get
+        # "Store Administrator". Neither role may open Frappe Desk.
         if not frappe.db.exists("Role", STORE_OWNER_ROLE):
-            role = frappe.get_doc({"doctype": "Role", "role_name": STORE_OWNER_ROLE, "desk_access": 1})
+            role = frappe.get_doc({"doctype": "Role", "role_name": STORE_OWNER_ROLE, "desk_access": 0})
             role.insert(ignore_permissions=True)
-            frappe.db.commit()
-
-        if frappe.db.exists("User", email):
-            existing = frappe.get_doc("User", email)
-            roles = frappe.get_roles(email)
-            if "System Manager" in roles or "Store Owner" in roles:
-                # Already registered; just refresh password and re-send verification.
-                update_password(email, password)
-            else:
-                return {
-                    "status": "error",
-                    "message": _("This email is already used by another account."),
-                }
-        else:
-            user = frappe.get_doc(
-                {
-                    "doctype": "User",
-                    "email": email,
-                    "first_name": full_name,
-                    "enabled": 0,
-                    "user_type": "System User",
-                    "send_welcome_email": 0,
-                    "roles": [{"role": STORE_OWNER_ROLE}],
-                }
-            )
-            user.insert(ignore_permissions=True)
-            update_password(email, password)
-
-        otp = str(secrets.randbelow(900000) + 100000)  # 6-digit OTP
-        now = now_datetime()
-        expires_at = add_to_date(now, minutes=10)
-
-        frappe.db.sql("""
-            INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
-            VALUES (%s, %s, %s, %s, %s, 0)
-            ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
-        """, (email, otp, full_name, now, expires_at, otp, full_name, now, expires_at))
+        elif frappe.db.get_value("Role", STORE_OWNER_ROLE, "desk_access"):
+            frappe.db.set_value("Role", STORE_OWNER_ROLE, "desk_access", 0, update_modified=False)
         frappe.db.commit()
 
-        subject = _("Your account verification OTP")
-        email_html = f"""
-        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
-            <div style="padding: 8px 0; color: #334155;">
-                <p style="font-size: 16px;">Hello <strong>{frappe.utils.escape_html(full_name)}</strong>,</p>
-                <p>Use this OTP to verify your account. It expires in 10 minutes.</p>
-                <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color:#0f172a; margin: 20px 0;">{otp}</div>
-                <p style="font-size: 12px; color:#64748b;">If you did not request this, you can ignore this email.</p>
-            </div>
-        </div>
-        """
-        mail_sent = _safe_sendmail(
-            recipients=[email], subject=subject, message=email_html, now=True
-        )
-        dev_otp = None if mail_sent else _dev_otp_payload(otp)
-        if (not mail_sent) and (not dev_otp):
-            return {"status": "error", "message": _("Unable to send verification OTP right now. Please configure Outgoing Email/SMTP, or enable developer mode for local testing.")}
+        if frappe.db.exists("User", email):
+            enabled = int(frappe.db.get_value("User", email, "enabled") or 0)
+            if enabled:
+                return {
+                    "status": "exists",
+                    "message": _("An account already exists for this email. Please log in or use Forgot Password."),
+                    "data": {"email": email, "needs_login": True},
+                }
+            # Unverified account: send a new OTP, but do not touch its password.
+            existing_name = frappe.db.get_value("User", email, "full_name") or full_name
+            result = _send_verification_otp(email, existing_name)
+            if result.get("status") == "success":
+                result["message"] = _("This email already has a pending account. A fresh OTP has been sent; if you already have an account, please log in.")
+            return result
 
-        response = {
-            "status": "success",
-            "message": _("Registration successful! An OTP has been sent to {0}. Please verify to activate your account.").format(email),
-            "data": {"email": email, "full_name": full_name, "verified": False},
-        }
-        if dev_otp:
-            response["data"]["dev_otp"] = dev_otp
-            response["message"] = _("Account created. Email delivery is not configured; verify with this OTP: {0}").format(dev_otp)
-        return response
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": email,
+                "first_name": full_name,
+                "enabled": 0,
+                "user_type": "System User",
+                "send_welcome_email": 0,
+                "roles": [{"role": STORE_OWNER_ROLE}],
+            }
+        )
+        user.insert(ignore_permissions=True)
+        update_password(email, password)
+        return _send_verification_otp(email, full_name)
     except Exception as e:
         if "Too many requests" in str(e):
             return {"status": "error", "message": _("Too many requests. Please wait a moment and try again.")}
