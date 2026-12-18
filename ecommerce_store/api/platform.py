@@ -679,12 +679,12 @@ def _set_provision_job(job_id, **fields):
     frappe.db.commit()
 
 
-def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_password_enc, admin_full_name):
+def _run_provision_job(provision_job_id, store_name, subdomain, admin_email, admin_password_enc, admin_full_name):
     from ecommerce_store.api.provisioner import _provision_store
     from frappe.utils.password import decrypt as _dec
     try:
         admin_password = _dec(admin_password_enc)
-        _set_provision_job(job_id, status='running', message='Creating your store...')
+        _set_provision_job(provision_job_id, status='running', message='Creating your store...')
         result = _provision_store(
             store_name=(store_name or '').strip(),
             subdomain=subdomain,
@@ -693,7 +693,7 @@ def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_passwor
             admin_full_name=(admin_full_name or store_name or '').strip(),
         )
         if result.get('status') != 'success':
-            _set_provision_job(job_id, status='failed', message=result.get('message') or 'Store creation failed.')
+            _set_provision_job(provision_job_id, status='failed', message=result.get('message') or 'Store creation failed.')
             return
         store = result.get('data') or {}
         site_name = store.get('site_name')
@@ -706,7 +706,7 @@ def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_passwor
                 status='Active',
             )
         _set_provision_job(
-            job_id,
+            provision_job_id,
             status='completed',
             message='Store is ready.',
             site_name=site_name,
@@ -714,7 +714,7 @@ def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_passwor
         )
     except Exception:
         frappe.log_error(title='provision job failed', message=frappe.get_traceback())
-        _set_provision_job(job_id, status='failed', message='Store creation failed. Please try again.')
+        _set_provision_job(provision_job_id, status='failed', message='Store creation failed. Please try again.')
 
 
 @frappe.whitelist()
@@ -778,7 +778,9 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
             "ecommerce_store.api.platform._run_provision_job",
             queue="long",
             timeout=1800,
-            job_id=job_id,
+            job_name=f"provision_store:{job_id}",
+            enqueue_after_commit=True,
+            provision_job_id=job_id,
             store_name=store_name,
             subdomain=availability.get("subdomain"),
             admin_email=email,
