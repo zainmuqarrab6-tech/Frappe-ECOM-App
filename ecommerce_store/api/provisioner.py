@@ -75,6 +75,15 @@ def _sanitize_subdomain(subdomain):
     clean = re.sub(r"-+", "-", clean).strip("-")
     return clean
 
+def _store_domain():
+    # Configurable domain suffix; defaults to localhost for dev.
+    try:
+        domain = (frappe.conf.get("store_domain") or os.environ.get("STORE_DOMAIN") or "localhost").strip().lower()
+        return domain or "localhost"
+    except Exception:
+        return "localhost"
+
+
 @frappe.whitelist(allow_guest=True)
 def check_subdomain_availability(subdomain):
     """
@@ -92,7 +101,7 @@ def check_subdomain_availability(subdomain):
         return {"available": False, "reason": _("This subdomain is reserved. Please choose another name.")}
     
     sites_path = _get_sites_path()
-    site_candidate = f"{clean}.localhost"
+    site_candidate = f"{clean}.{_store_domain()}"
     site_dir = os.path.join(sites_path, site_candidate)
     
     if os.path.exists(site_dir):

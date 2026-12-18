@@ -47,6 +47,92 @@ GENERIC_AUTH_ERROR = _("Email or password is incorrect.")
 
 
 # ---------------------------------------------------------------------------
+# Tenant registry (control-site source of truth)
+# ---------------------------------------------------------------------------
+
+def _ensure_registry_table():
+    """Control-site registry so login/list never scans every tenant DB."""
+    frappe.db.sql("""
+        CREATE TABLE IF NOT EXISTS `tabStore Registry` (
+            `site_name` VARCHAR(190) PRIMARY KEY,
+            `subdomain` VARCHAR(140) NOT NULL,
+            `store_name` VARCHAR(190) NOT NULL,
+            `owner_email` VARCHAR(190) NOT NULL,
+            `status` VARCHAR(40) NOT NULL DEFAULT 'Active',
+            `plan` VARCHAR(40) NOT NULL DEFAULT 'Free',
+            `created_at` DATETIME,
+            `updated_at` DATETIME,
+            INDEX idx_owner_email (`owner_email`),
+            INDEX idx_subdomain (`subdomain`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    """)
+
+
+def _registry_upsert(site_name, subdomain, store_name, owner_email, status='Active', plan='Free'):
+    _ensure_registry_table()
+    now = now_datetime()
+    frappe.db.sql(
+        """
+        INSERT INTO `tabStore Registry`
+            (site_name, subdomain, store_name, owner_email, status, plan, created_at, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            subdomain=%s, store_name=%s, owner_email=%s, status=%s, plan=%s, updated_at=%s
+        """,
+        (site_name, subdomain, store_name, owner_email, status, plan, now, now,
+         subdomain, store_name, owner_email, status, plan, now),
+    )
+    frappe.db.commit()
+
+
+def _registry_stores_for_owner(email):
+    _ensure_registry_table()
+    rows = frappe.db.sql(
+        """
+        SELECT site_name, subdomain, store_name, status, plan
+        FROM `tabStore Registry`
+        WHERE owner_email=%s AND status != 'Archived'
+        ORDER BY created_at DESC
+        """,
+        (email,),
+        as_dict=True,
+    )
+    return rows or []
+
+
+def _registry_sync_from_disk():
+    """One-time/self-healing sync: populate registry from existing site folders."""
+    _ensure_registry_table()
+    for site_name, config in _iter_store_sites():
+        subdomain = _subdomain_from_site(site_name)
+        store_name = _store_label(config, subdomain)
+        # best-effort owner detection: first enabled Store Administrator
+        owner_email = None
+        conn = None
+        try:
+            conn = _connect(config)
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT u.name
+                    FROM `tabUser` u
+                    JOIN `tabHas Role` r ON r.parent = u.name AND r.parenttype='User'
+                    WHERE u.enabled=1 AND r.role='Store Administrator' AND u.name NOT IN ('Administrator','Guest')
+                    ORDER BY (u.user_type='System User') DESC, u.creation ASC LIMIT 1
+                    """
+                )
+                row = cursor.fetchone()
+                owner_email = (row or {}).get('name')
+        except Exception:
+            pass
+        finally:
+            if conn:
+                conn.close()
+        if owner_email:
+            _registry_upsert(site_name, subdomain, store_name, owner_email)
+
+
+# ---------------------------------------------------------------------------
 # Small filesystem / database helpers
 # ---------------------------------------------------------------------------
 
@@ -128,11 +214,15 @@ def _send_verification_otp(email, full_name):
     now = now_datetime()
     expires_at = add_to_date(now, minutes=10)
 
+    try:
+        frappe.db.sql("ALTER TABLE `tabAdmin Verification` ADD COLUMN `attempts` INT(11) DEFAULT 0")
+    except Exception:
+        pass
     frappe.db.sql(
         """
-        INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified)
-        VALUES (%s, %s, %s, %s, %s, 0)
-        ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0
+        INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified, attempts)
+        VALUES (%s, %s, %s, %s, %s, 0, 0)
+        ON DUPLICATE KEY UPDATE token=%s, full_name=%s, created_at=%s, expires_at=%s, verified=0, attempts=0
         """,
         (email, otp, full_name, now, expires_at, otp, full_name, now, expires_at),
     )
@@ -284,33 +374,24 @@ def _subdomain_from_site(site_name):
 
 def _user_stores(email):
     """
-    Every store where this email is an active admin.
+    Stores owned by this email.
 
-    We deliberately require an admin role so a brand-new platform account
-    (role: Store Owner, no store yet) does not accidentally "own" the control
-    site itself.
+    Reads control-site registry (fast). No per-login scan of tenant DBs.
     """
-    stores = []
-    for site_name, config in _iter_store_sites():
-        user = _site_user(config, email)
-        if not user:
-            continue
-        if not int(user.get("enabled") or 0):
-            continue
-        if user.get("user_type") != "System User":
-            continue
-        if not (user.get("roles") or set()) & STORE_ADMIN_ROLES:
-            continue
-
-        subdomain = _subdomain_from_site(site_name)
-        stores.append(
-            {
-                "site_name": site_name,
-                "subdomain": subdomain,
-                "store_name": _store_label(config, subdomain),
-            }
-        )
-    return stores
+    email = (email or "").strip().lower()
+    rows = _registry_stores_for_owner(email)
+    if not rows:
+        # Self-heal for existing installs / missing rows.
+        _registry_sync_from_disk()
+        rows = _registry_stores_for_owner(email)
+    return [
+        {
+            "site_name": r["site_name"],
+            "subdomain": r["subdomain"],
+            "store_name": r.get("store_name") or r["subdomain"],
+        }
+        for r in rows
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -349,27 +430,14 @@ def _verify_on_store(config, email, password):
 
 def _authenticate(email, password):
     """
-    Return (ok, full_name) after verifying password on any site that owns it.
+    Control-site only authentication.
 
-    Order matters:
-    1. control site (new Shopify-style accounts)
-    2. every store site (legacy accounts created before this feature existed)
+    Password lives in one place (control site). Store access is granted via
+    registry + server-side store session, not by scanning tenant DBs.
     """
     if _verify_locally(email, password):
         full_name = frappe.db.get_value("User", email, "full_name") or email
         return True, full_name
-
-    for site_name, config in _iter_store_sites():
-        if site_name == frappe.local.site:
-            continue
-        user = _site_user(config, email)
-        if not user or not int(user.get("enabled") or 0):
-            continue
-        if user.get("user_type") != "System User":
-            continue
-        if _verify_on_store(config, email, password):
-            return True, user.get("full_name") or email
-
     return False, None
 
 
@@ -459,8 +527,13 @@ def verify_email(token=None, email=None, otp=None):
 
         rec = None
         if email and otp:
+            # ensure attempts column exists
+            try:
+                frappe.db.sql("ALTER TABLE `tabAdmin Verification` ADD COLUMN `attempts` INT(11) DEFAULT 0")
+            except Exception:
+                pass
             rows = frappe.db.sql("""
-                SELECT email, full_name, token, verified, expires_at
+                SELECT email, full_name, token, verified, expires_at, attempts
                 FROM `tabAdmin Verification`
                 WHERE email = %s
                 LIMIT 1
@@ -468,7 +541,11 @@ def verify_email(token=None, email=None, otp=None):
             if not rows:
                 return {"status": "error", "message": _("Invalid or expired OTP.")}
             rec = rows[0]
+            if int(rec.get("attempts") or 0) >= 10:
+                return {"status": "error", "message": _("Too many invalid attempts. Please request a new OTP.")}
             if str(rec.get("token") or "").strip() != otp:
+                frappe.db.sql("UPDATE `tabAdmin Verification` SET attempts = COALESCE(attempts,0) + 1 WHERE email=%s", (email,))
+                frappe.db.commit()
                 return {"status": "error", "message": _("Invalid OTP.")}
         elif token:
             rows = frappe.db.sql("""
@@ -558,20 +635,86 @@ def login(usr, pwd):
         return {"status": "error", "message": _("An unexpected error occurred. Please try again.")}
 
 
+def _ensure_provision_job_table():
+    frappe.db.sql("""
+        CREATE TABLE IF NOT EXISTS `tabStore Provision Job` (
+            `job_id` VARCHAR(140) PRIMARY KEY,
+            `owner_email` VARCHAR(190) NOT NULL,
+            `subdomain` VARCHAR(140) NOT NULL,
+            `store_name` VARCHAR(190) NOT NULL,
+            `status` VARCHAR(40) NOT NULL DEFAULT 'queued',
+            `message` TEXT,
+            `site_name` VARCHAR(190),
+            `store_payload` LONGTEXT,
+            `created_at` DATETIME,
+            `updated_at` DATETIME,
+            INDEX idx_owner_email (`owner_email`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    """)
+
+
+def _set_provision_job(job_id, **fields):
+    _ensure_provision_job_table()
+    sets = ["`updated_at`=%s"]
+    vals = [now_datetime()]
+    for k, v in fields.items():
+        sets.append(f"`{k}`=%s")
+        vals.append(v)
+    vals.append(job_id)
+    frappe.db.sql(f"UPDATE `tabStore Provision Job` SET {', '.join(sets)} WHERE job_id=%s", tuple(vals))
+    frappe.db.commit()
+
+
+def _run_provision_job(job_id, store_name, subdomain, admin_email, admin_password, admin_full_name):
+    from ecommerce_store.api.provisioner import _provision_store
+    try:
+        _set_provision_job(job_id, status='running', message='Creating your store...')
+        result = _provision_store(
+            store_name=(store_name or '').strip(),
+            subdomain=subdomain,
+            admin_email=admin_email,
+            admin_password=admin_password,
+            admin_full_name=(admin_full_name or store_name or '').strip(),
+        )
+        if result.get('status') != 'success':
+            _set_provision_job(job_id, status='failed', message=result.get('message') or 'Store creation failed.')
+            return
+        store = result.get('data') or {}
+        site_name = store.get('site_name')
+        if site_name:
+            _registry_upsert(
+                site_name=site_name,
+                subdomain=store.get('subdomain') or _subdomain_from_site(site_name),
+                store_name=store.get('store_name') or store_name,
+                owner_email=admin_email,
+                status='Active',
+            )
+        _set_provision_job(
+            job_id,
+            status='completed',
+            message='Store is ready.',
+            site_name=site_name,
+            store_payload=json.dumps(store),
+        )
+    except Exception:
+        frappe.log_error(title='provision job failed', message=frappe.get_traceback())
+        _set_provision_job(job_id, status='failed', message='Store creation failed. Please try again.')
+
+
 @frappe.whitelist(allow_guest=True)
 def create_store(store_name, subdomain, admin_email, admin_password, admin_full_name=None):
     """
     Step 2: create a store for an existing account.
 
-    Because this is a cross-site action we re-verify the password instead of
-    trusting a session cookie (the cookie belongs to whichever store database
-    was used last).
+    Returns immediately (accepted) and provisions in background so web workers
+    are not blocked.
     """
     try:
         throttle(5, 3600)
 
         email = (admin_email or "").strip().lower()
         password = (admin_password or "").strip()
+        store_name = (store_name or "").strip()
 
         if frappe.db.exists("User", email) and not int(frappe.db.get_value("User", email, "enabled") or 0):
             return {"status": "error", "message": _("Please verify your email before creating a store.")}
@@ -580,31 +723,93 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
         if not ok:
             return {"status": "error", "message": GENERIC_AUTH_ERROR}
 
-        # Reuse the existing, battle-tested provisioning routine.
-        from ecommerce_store.api.provisioner import _provision_store
+        # Reserve/validate subdomain first (fast).
+        from ecommerce_store.api.provisioner import check_subdomain_availability
+        availability = check_subdomain_availability(subdomain)
+        if not availability.get("available"):
+            return {"status": "error", "message": availability.get("reason")}
 
-        result = _provision_store(
-            store_name=(store_name or "").strip(),
-            subdomain=subdomain,
+        _ensure_provision_job_table()
+        job_id = "prov_" + secrets.token_hex(12)
+        now = now_datetime()
+        frappe.db.sql(
+            """
+            INSERT INTO `tabStore Provision Job`
+                (job_id, owner_email, subdomain, store_name, status, message, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s)
+            """,
+            (job_id, email, availability.get("subdomain"), store_name, "Store setup queued...", now, now),
+        )
+        frappe.db.commit()
+
+        frappe.enqueue(
+            "ecommerce_store.api.platform._run_provision_job",
+            queue="long",
+            timeout=1800,
+            job_id=job_id,
+            store_name=store_name,
+            subdomain=availability.get("subdomain"),
             admin_email=email,
             admin_password=password,
             admin_full_name=(admin_full_name or full_name or store_name or "").strip(),
         )
 
-        if result.get("status") != "success":
-            return result
-
         return {
-            "status": "success",
-            "message": result.get("message"),
+            "status": "accepted",
+            "message": _("Store setup started."),
             "data": {
-                "store": result.get("data"),
-                "stores": _user_stores(email),
+                "job_id": job_id,
+                "subdomain": availability.get("subdomain"),
             },
         }
     except Exception:
         frappe.log_error(title="platform create_store failed", message=frappe.get_traceback())
         return {"status": "error", "message": _("Could not create store. Please try again.")}
+
+
+@frappe.whitelist()
+def get_store_provisioning_status(job_id=None):
+    """Polling endpoint for async store provisioning."""
+    job_id = (job_id or frappe.form_dict.get('job_id') or '').strip()
+    if not job_id:
+        return {"status": "error", "message": _("Job id is required.")}
+    _ensure_provision_job_table()
+    rows = frappe.db.sql(
+        """
+        SELECT job_id, owner_email, subdomain, store_name, status, message, site_name, store_payload
+        FROM `tabStore Provision Job` WHERE job_id=%s LIMIT 1
+        """,
+        (job_id,),
+        as_dict=True,
+    )
+    if not rows:
+        return {"status": "error", "message": _("Provisioning job not found.")}
+    job = rows[0]
+    # Only owner (or System Manager) can see it.
+    if frappe.session.user not in ("Administrator",) and "System Manager" not in frappe.get_roles():
+        # allow control-site owner session if same user
+        if (job.get("owner_email") or "").lower() != (frappe.session.user or "").lower():
+            frappe.throw(_("Not permitted."), frappe.PermissionError)
+
+    data = {
+        "job_id": job["job_id"],
+        "status": job.get("status"),
+        "message": job.get("message"),
+        "subdomain": job.get("subdomain"),
+        "store_name": job.get("store_name"),
+    }
+    if job.get("status") == "completed":
+        payload = {}
+        if job.get("store_payload"):
+            try:
+                payload = json.loads(job["store_payload"])
+            except Exception:
+                payload = {}
+        if job.get("site_name"):
+            data["site_name"] = job["site_name"]
+            data["store_id"] = ""  # BFF masks; kept for API compatibility
+        data["data"] = payload
+    return {"status": "success", "data": data}
 
 def _ensure_password_reset_otp_table():
     frappe.db.sql("""
