@@ -407,7 +407,10 @@ def _verify_locally(email, password):
         return False
 
     user = frappe.get_doc("User", email)
-    if not int(user.enabled or 0) or user.user_type != "System User":
+    if not int(user.enabled or 0):
+        return False
+    # Allow platform users (System/Website User) but block disabled/unknown types.
+    if user.user_type not in ("System User", "Website User"):
         return False
 
     try:
