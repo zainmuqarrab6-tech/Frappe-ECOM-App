@@ -216,9 +216,11 @@ def _send_verification_otp(email, full_name):
     expires_at = add_to_date(now, minutes=10)
 
     try:
+        frappe.db.commit()
         frappe.db.sql("ALTER TABLE `tabAdmin Verification` ADD COLUMN `attempts` INT(11) DEFAULT 0")
+        frappe.db.commit()
     except Exception:
-        pass
+        frappe.db.rollback()
     frappe.db.sql(
         """
         INSERT INTO `tabAdmin Verification` (email, token, full_name, created_at, expires_at, verified, attempts)
@@ -530,9 +532,11 @@ def verify_email(token=None, email=None, otp=None):
         if email and otp:
             # ensure attempts column exists
             try:
+                frappe.db.commit()
                 frappe.db.sql("ALTER TABLE `tabAdmin Verification` ADD COLUMN `attempts` INT(11) DEFAULT 0")
+                frappe.db.commit()
             except Exception:
-                pass
+                frappe.db.rollback()
             rows = frappe.db.sql("""
                 SELECT email, full_name, token, verified, expires_at, attempts
                 FROM `tabAdmin Verification`

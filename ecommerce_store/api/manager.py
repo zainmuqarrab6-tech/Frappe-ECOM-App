@@ -57,6 +57,7 @@ def _is_allowed_frontend_url(url):
 
 
 def _ensure_admin_verification_table():
+    frappe.db.commit()
     frappe.db.sql("""
         CREATE TABLE IF NOT EXISTS `tabAdmin Verification` (
             `email` VARCHAR(140) PRIMARY KEY,
