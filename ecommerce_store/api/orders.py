@@ -8,6 +8,59 @@ from frappe.utils import today, add_to_date
 
 
 @frappe.whitelist(allow_guest=True)
+def validate_coupon(coupon_code=None, subtotal=0, **kwargs):
+    """Validate a coupon and return discount amount (public storefront)."""
+    try:
+        throttle(60, 60)
+        code = (coupon_code or frappe.form_dict.get("coupon_code") or "").strip()
+        if not code:
+            return {"status": "error", "message": _("Coupon code is required.")}
+        try:
+            subtotal = float(subtotal or frappe.form_dict.get("subtotal") or 0)
+        except Exception:
+            subtotal = 0.0
+
+        if not frappe.db.exists("Store Coupon", code):
+            return {"status": "error", "message": _("Invalid coupon code.")}
+
+        coupon = frappe.get_doc("Store Coupon", code)
+        curr_date = today()
+        if not coupon.is_active:
+            return {"status": "error", "message": _("This coupon is not active.")}
+        if coupon.valid_from and str(coupon.valid_from) > curr_date:
+            return {"status": "error", "message": _("This coupon is not active yet.")}
+        if coupon.valid_upto and str(coupon.valid_upto) < curr_date:
+            return {"status": "error", "message": _("This coupon has expired.")}
+        if coupon.usage_limit and coupon.times_used >= coupon.usage_limit:
+            return {"status": "error", "message": _("This coupon usage limit has been reached.")}
+        if coupon.min_order_amount and subtotal < float(coupon.min_order_amount):
+            return {"status": "error", "message": _("Minimum order amount for this coupon is {0}.").format(coupon.min_order_amount)}
+
+        discount_amount = 0.0
+        if coupon.discount_type == "Percentage":
+            discount_amount = (subtotal * float(coupon.discount_value or 0)) / 100.0
+            if coupon.max_discount_amount and discount_amount > float(coupon.max_discount_amount):
+                discount_amount = float(coupon.max_discount_amount)
+        else:
+            discount_amount = float(coupon.discount_value or 0)
+
+        discount_amount = round(min(discount_amount, subtotal), 2)
+        return {
+            "status": "success",
+            "data": {
+                "coupon_code": code,
+                "discount_type": coupon.discount_type,
+                "discount_value": coupon.discount_value,
+                "discount_amount": discount_amount,
+                "message": _("Coupon applied successfully."),
+            },
+        }
+    except Exception:
+        frappe.log_error(title="validate_coupon error", message=frappe.get_traceback())
+        return {"status": "error", "message": _("Could not validate coupon.")}
+
+
+@frappe.whitelist(allow_guest=True)
 def create_order(
     customer_name=None,
     customer_email=None,
