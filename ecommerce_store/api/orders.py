@@ -88,12 +88,12 @@ def create_order(
 
         # 2. Resolve Items
         order_items = []
-        coupon_code = None
+        coupon_code = (frappe.form_dict.get("coupon_code") or kwargs.get("coupon_code") or "").strip() or None
         cart = None
         
         if cart_id and frappe.db.exists("Store Cart", cart_id):
             cart = frappe.get_doc("Store Cart", cart_id)
-            coupon_code = cart.coupon_code
+            coupon_code = cart.coupon_code or coupon_code
             for it in cart.items:
                 order_items.append({
                     "product": it.product,
