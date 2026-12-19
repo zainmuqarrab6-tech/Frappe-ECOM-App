@@ -370,3 +370,60 @@ def get_product_detail(slug_or_id=None, product_id=None, slug=None, id=None, **k
         return {"status": "success", "data": product_data}
     except Exception:
         return _safe_error("get_product_detail error")
+@frappe.whitelist(allow_guest=True)
+def get_categories():
+    """Public category list for storefront."""
+    try:
+        rows = frappe.get_all(
+            "Product Category",
+            filters={"is_active": 1},
+            fields=["name", "category_name", "route_slug", "parent_category", "category_image", "sort_order", "description"],
+            order_by="sort_order asc, category_name asc",
+            limit_page_length=200,
+        )
+        for r in rows:
+            r["id"] = r.get("name")
+            r["image_url"] = _resolve_media_url(r.get("category_image"))
+        return {"status": "success", "data": rows}
+    except Exception:
+        return _safe_error("get_categories error")
+
+
+@frappe.whitelist(allow_guest=True)
+def get_brands():
+    """Public brand list derived from active products."""
+    try:
+        rows = frappe.db.sql(
+            """
+            SELECT DISTINCT brand as name
+            FROM `tabProduct`
+            WHERE status='Active' AND COALESCE(brand,'') != ''
+            ORDER BY brand ASC
+            LIMIT 200
+            """,
+            as_dict=True,
+        )
+        data = [{"name": r["name"], "label": r["name"]} for r in rows if r.get("name")]
+        return {"status": "success", "data": data}
+    except Exception:
+        return _safe_error("get_brands error")
+
+
+@frappe.whitelist(allow_guest=True)
+def get_featured_products(limit=8):
+    """Public featured products."""
+    try:
+        limit = min(int(limit or 8), 24)
+        rows = frappe.get_all(
+            "Product",
+            filters={"status": "Active", "is_featured": 1},
+            fields=["name", "title", "route_slug", "price", "compare_at_price", "primary_image", "short_description", "stock_quantity", "is_in_stock", "category", "brand"],
+            order_by="modified desc",
+            limit_page_length=limit,
+        )
+        for r in rows:
+            r["id"] = r.get("name")
+            r["primary_image_url"] = _resolve_media_url(r.get("primary_image"))
+        return {"status": "success", "data": rows}
+    except Exception:
+        return _safe_error("get_featured_products error")
