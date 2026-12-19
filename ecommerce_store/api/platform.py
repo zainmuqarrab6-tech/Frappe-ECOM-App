@@ -98,7 +98,21 @@ def _registry_stores_for_owner(email):
         (email,),
         as_dict=True,
     )
-    return rows or []
+    # Drop registry rows whose site no longer exists on disk (e.g. a store
+    # deleted from Hub Manager). Otherwise a re-registered account with the
+    # same email "inherits" a dead store and opening it fails.
+    live, stale = [], []
+    sites_dir = _sites_path()
+    for r in rows or []:
+        cfg = os.path.join(sites_dir, r["site_name"], "site_config.json")
+        (live if os.path.isfile(cfg) else stale).append(r)
+    if stale:
+        frappe.db.sql(
+            "UPDATE `tabStore Registry` SET status='Archived', updated_at=%s WHERE site_name IN %s",
+            (now_datetime(), tuple(r["site_name"] for r in stale)),
+        )
+        frappe.db.commit()
+    return live
 
 
 def _registry_sync_from_disk():

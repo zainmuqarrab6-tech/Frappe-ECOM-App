@@ -730,6 +730,9 @@ def upload_product_image():
         from frappe.utils.file_manager import save_file
         import os as _os
         filename = uploaded.filename or "product-image.png"
+        ext = _os.path.splitext(filename)[1].lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp"):
+            return {"status": "error", "message": _("Only image files (PNG, JPG, GIF, WEBP) can be uploaded.")}
         content = uploaded.read()
         file_doc = save_file(filename, content, None, None, is_private=0)
         frappe.db.commit()
@@ -1355,6 +1358,32 @@ def delete_customer(customer_id):
     except Exception as e:
         return _safe_error(e, "manager api error")
 
+
+@frappe.whitelist(methods=["POST"])
+def save_customer(customer_id=None, customer_name=None, email=None, phone=None, is_active=1):
+    """Create/update a customer record (admin only)."""
+    try:
+        _check_admin_permission()
+        name = (customer_name or "").strip()
+        if not name:
+            return {"status": "error", "message": _("Customer name is required")}
+        if customer_id and frappe.db.exists("Store Customer", customer_id):
+            doc = frappe.get_doc("Store Customer", customer_id)
+        else:
+            doc = frappe.new_doc("Store Customer")
+        doc.customer_name = name
+        if email is not None:
+            doc.email = (email or "").strip() or None
+        if phone is not None:
+            doc.phone = (phone or "").strip() or None
+        doc.is_active = 1 if str(is_active) in ("1", "true", "True") else 0
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success", "message": _("Customer saved"), "name": doc.name}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, "manager api error")
+
 @frappe.whitelist()
 def get_store_users():
     """List system users and roles for this store (admin only)."""
@@ -1368,6 +1397,28 @@ def get_store_users():
         return {"status":"success","data": out}
     except Exception as e:
         return _safe_error(e, "manager api error")
+
+@frappe.whitelist(methods=["POST"])
+def delete_store_user(user):
+    """Disable/delete a store user (admin only)."""
+    try:
+        _check_admin_permission()
+        if not user or not frappe.db.exists("User", user):
+            return {"status":"error","message":_("User not found")}
+        if user in ("Administrator", "Guest") or user == frappe.session.user:
+            return {"status":"error","message":_("Cannot delete this user")}
+        try:
+            frappe.delete_doc("User", user, ignore_permissions=True)
+            msg = _("User deleted")
+        except Exception:
+            frappe.db.set_value("User", user, {"enabled": 0})
+            msg = _("User disabled (had linked records)")
+        frappe.db.commit()
+        return {"status":"success","message":msg}
+    except Exception as e:
+        frappe.db.rollback()
+        return _safe_error(e, "manager api error")
+
 
 @frappe.whitelist(methods=["POST"])
 def create_store_user(email, full_name=None, password=None, roles=None):
@@ -1993,6 +2044,35 @@ def delete_review(review_id):
 
         return {"status": "success", "message": _("Review deleted successfully")}
     except Exception as e:
+        return _safe_error(e, "manager api error")
+
+
+@frappe.whitelist(methods=["POST"])
+def save_review(name=None, rating=None, title=None, review_text=None, status=None, customer_name=None):
+    """Edit a review (admin only)."""
+    try:
+        _check_admin_permission()
+        if not name or not frappe.db.exists("Product Review", name):
+            return {"status": "error", "message": _("Review not found")}
+        doc = frappe.get_doc("Product Review", name)
+        if rating is not None:
+            doc.rating = max(1, min(5, int(float(rating or 5))))
+        if title is not None:
+            doc.title = (title or "").strip()
+        if review_text is not None:
+            doc.review_text = (review_text or "").strip()
+        if status is not None:
+            valid_statuses = ["Pending", "Approved", "Rejected"]
+            if status not in valid_statuses:
+                return {"status": "error", "message": _("Invalid status: {0}").format(status)}
+            doc.status = status
+        if customer_name is not None:
+            doc.customer_name = (customer_name or "").strip() or doc.customer_name
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "success", "message": _("Review saved"), "name": doc.name}
+    except Exception as e:
+        frappe.db.rollback()
         return _safe_error(e, "manager api error")
 
 # ==========================================
