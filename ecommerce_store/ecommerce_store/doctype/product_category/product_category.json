@@ -10,12 +10,18 @@
   "category_name",
   "route_slug",
   "parent_category",
+  "collection_type",
   "column_break_1",
   "category_image",
   "sort_order",
+  "product_sort",
   "is_active",
+  "is_featured",
   "section_desc",
-  "description"
+  "description",
+  "section_seo",
+  "meta_title",
+  "meta_description"
  ],
  "fields": [
   {
@@ -41,6 +47,13 @@
    "options": "Product Category"
   },
   {
+   "default": "Manual",
+   "fieldname": "collection_type",
+   "fieldtype": "Select",
+   "label": "Collection Type",
+   "options": "Manual\nAutomated"
+  },
+  {
    "fieldname": "column_break_1",
    "fieldtype": "Column Break"
   },
@@ -56,11 +69,24 @@
    "label": "Sort Order"
   },
   {
+   "default": "Manual",
+   "fieldname": "product_sort",
+   "fieldtype": "Select",
+   "label": "Product Sort Order",
+   "options": "Manual\nBest Selling\nTitle A-Z\nTitle Z-A\nPrice Low-High\nPrice High-Low\nNewest"
+  },
+  {
    "default": "1",
    "fieldname": "is_active",
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Is Active"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_featured",
+   "fieldtype": "Check",
+   "label": "Featured on Storefront"
   },
   {
    "fieldname": "section_desc",
@@ -71,6 +97,21 @@
    "fieldname": "description",
    "fieldtype": "Small Text",
    "label": "Description"
+  },
+  {
+   "fieldname": "section_seo",
+   "fieldtype": "Section Break",
+   "label": "Search Engine Listing (SEO)"
+  },
+  {
+   "fieldname": "meta_title",
+   "fieldtype": "Data",
+   "label": "SEO Meta Title"
+  },
+  {
+   "fieldname": "meta_description",
+   "fieldtype": "Small Text",
+   "label": "SEO Meta Description"
   }
  ],
  "grid_page_length": 50,

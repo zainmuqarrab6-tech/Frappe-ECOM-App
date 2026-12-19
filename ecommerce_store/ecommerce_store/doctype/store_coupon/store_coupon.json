@@ -7,22 +7,45 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "title",
+  "method",
   "coupon_code",
   "discount_type",
   "discount_value",
   "col_coupon",
   "is_active",
+  "min_requirement_type",
   "min_order_amount",
+  "min_quantity",
   "max_discount_amount",
+  "sec_eligibility",
+  "applies_to",
+  "target_category",
+  "col_combinations",
+  "combine_with_products",
+  "combine_with_shipping",
   "sec_dates",
   "valid_from",
   "valid_upto",
   "col_usage",
   "usage_limit",
+  "one_per_customer",
   "times_used",
   "description"
  ],
  "fields": [
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Discount Title"
+  },
+  {
+   "default": "Discount Code",
+   "fieldname": "method",
+   "fieldtype": "Select",
+   "label": "Discount Method",
+   "options": "Discount Code\nAutomatic"
+  },
   {
    "fieldname": "coupon_code",
    "fieldtype": "Data",
@@ -37,7 +60,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Discount Type",
-   "options": "Percentage\nFlat Amount",
+   "options": "Percentage\nFlat Amount\nFree Shipping",
    "reqd": 1
   },
   {
@@ -59,6 +82,13 @@
    "label": "Is Active"
   },
   {
+   "default": "None",
+   "fieldname": "min_requirement_type",
+   "fieldtype": "Select",
+   "label": "Minimum Requirement Type",
+   "options": "None\nMin Purchase Amount\nMin Quantity"
+  },
+  {
    "default": "0",
    "fieldname": "min_order_amount",
    "fieldtype": "Currency",
@@ -66,9 +96,49 @@
   },
   {
    "default": "0",
+   "fieldname": "min_quantity",
+   "fieldtype": "Int",
+   "label": "Min Quantity of Items"
+  },
+  {
+   "default": "0",
    "fieldname": "max_discount_amount",
    "fieldtype": "Currency",
    "label": "Max Discount Cap"
+  },
+  {
+   "fieldname": "sec_eligibility",
+   "fieldtype": "Section Break",
+   "label": "Applies To & Combinations"
+  },
+  {
+   "default": "All Products",
+   "fieldname": "applies_to",
+   "fieldtype": "Select",
+   "label": "Applies To",
+   "options": "All Products\nSpecific Category"
+  },
+  {
+   "fieldname": "target_category",
+   "fieldtype": "Link",
+   "label": "Target Category",
+   "options": "Product Category"
+  },
+  {
+   "fieldname": "col_combinations",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "combine_with_products",
+   "fieldtype": "Check",
+   "label": "Combine with Product Discounts"
+  },
+  {
+   "default": "0",
+   "fieldname": "combine_with_shipping",
+   "fieldtype": "Check",
+   "label": "Combine with Shipping Discounts"
   },
   {
    "fieldname": "sec_dates",
@@ -94,6 +164,12 @@
    "fieldname": "usage_limit",
    "fieldtype": "Int",
    "label": "Usage Limit (0 for unlimited)"
+  },
+  {
+   "default": "0",
+   "fieldname": "one_per_customer",
+   "fieldtype": "Check",
+   "label": "Limit to One Use Per Customer"
   },
   {
    "default": "0",

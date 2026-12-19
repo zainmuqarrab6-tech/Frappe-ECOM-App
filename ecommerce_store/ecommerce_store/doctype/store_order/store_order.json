@@ -45,7 +45,13 @@
   "tracking_number",
   "customer_notes",
   "sec_status_logs",
-  "status_logs"
+  "status_logs",
+  "sec_shopify_meta",
+  "tags",
+  "sales_channel",
+  "risk_level",
+  "tracking_url",
+  "internal_notes"
  ],
  "fields": [
   {
@@ -84,7 +90,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Payment Status",
-   "options": "Unpaid\nPaid\nPartially Paid\nFailed\nRefunded",
+   "options": "Unpaid\nPaid\nPartially Paid\nFailed\nRefunded\nVoided",
    "reqd": 1
   },
   {
@@ -279,6 +285,40 @@
    "label": "Status Logs",
    "options": "Store Order Status Log",
    "read_only": 1
+  },
+  {
+   "fieldname": "sec_shopify_meta",
+   "fieldtype": "Section Break",
+   "label": "Order Organization & Tracking"
+  },
+  {
+   "fieldname": "tags",
+   "fieldtype": "Data",
+   "label": "Order Tags"
+  },
+  {
+   "default": "Online Store",
+   "fieldname": "sales_channel",
+   "fieldtype": "Select",
+   "label": "Sales Channel",
+   "options": "Online Store\nManual / Draft\nWhatsApp\nInstagram\nPOS"
+  },
+  {
+   "default": "Low",
+   "fieldname": "risk_level",
+   "fieldtype": "Select",
+   "label": "Risk Level",
+   "options": "Low\nMedium\nHigh"
+  },
+  {
+   "fieldname": "tracking_url",
+   "fieldtype": "Data",
+   "label": "Tracking URL"
+  },
+  {
+   "fieldname": "internal_notes",
+   "fieldtype": "Small Text",
+   "label": "Internal Staff Notes"
   }
  ],
  "grid_page_length": 50,

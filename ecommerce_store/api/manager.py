@@ -334,6 +334,11 @@ def get_admin_order_detail(order_id):
             'shipping_country': getattr(o,'shipping_country',''),
             'tracking_courier': getattr(o,'tracking_courier',''),
             'tracking_number': getattr(o,'tracking_number',''),
+            'tracking_url': getattr(o,'tracking_url',''),
+            'tags': getattr(o,'tags',''),
+            'sales_channel': getattr(o,'sales_channel','Online Store'),
+            'risk_level': getattr(o,'risk_level','Low'),
+            'internal_notes': getattr(o,'internal_notes',''),
             'customer_notes': getattr(o,'customer_notes',''),
             'subtotal': getattr(o,'subtotal',0),
             'shipping_amount': getattr(o,'shipping_amount',0),
@@ -560,8 +565,8 @@ def print_order_slip(order_id, slip_type="invoice"):
         frappe.throw(_("Could not generate print slip"))
 
 @frappe.whitelist(methods=["POST"])
-def update_order_details(order_id, customer_name=None, customer_phone=None, customer_email=None, shipping_address=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, customer_notes=None, tracking_courier=None, tracking_number=None):
-    """Update basic order fields (admin)."""
+def update_order_details(order_id, customer_name=None, customer_phone=None, customer_email=None, shipping_address=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, customer_notes=None, tracking_courier=None, tracking_number=None, tracking_url=None, tags=None, sales_channel=None, risk_level=None, internal_notes=None):
+    """Update order customer, shipping, tags, channel, risk, and staff note fields (admin)."""
     try:
         _check_admin_permission()
         if not order_id or not frappe.db.exists('Store Order', order_id):
@@ -579,6 +584,11 @@ def update_order_details(order_id, customer_name=None, customer_phone=None, cust
             'customer_notes': customer_notes,
             'tracking_courier': tracking_courier,
             'tracking_number': tracking_number,
+            'tracking_url': tracking_url,
+            'tags': tags,
+            'sales_channel': sales_channel,
+            'risk_level': risk_level,
+            'internal_notes': internal_notes,
         }
         for k,v in mapping.items():
             if v is not None and hasattr(o, k):
@@ -1079,7 +1089,12 @@ def get_admin_categories():
 
         categories = frappe.get_all(
             "Product Category",
-            fields=["name", "category_name", "route_slug", "category_image", "is_active", "sort_order", "description"],
+            fields=[
+                "name", "category_name", "route_slug", "parent_category",
+                "category_image", "is_active", "is_featured", "sort_order",
+                "collection_type", "product_sort", "description",
+                "meta_title", "meta_description"
+            ],
             order_by="sort_order asc, category_name asc"
         )
 
@@ -1091,9 +1106,12 @@ def get_admin_categories():
         return _safe_error(e, "manager api error")
 
 @frappe.whitelist()
-def save_category(category_name, route_slug=None, description=None, category_image=None, is_active=1, sort_order=0):
+def save_category(category_name, route_slug=None, description=None, category_image=None,
+                  is_active=1, sort_order=0, parent_category=None, is_featured=0,
+                  collection_type="Manual", product_sort="Manual",
+                  meta_title=None, meta_description=None):
     """
-    Creates or updates a product category.
+    Creates or updates a Shopify-style product category / collection.
     """
     try:
         _check_admin_permission()
@@ -1104,6 +1122,12 @@ def save_category(category_name, route_slug=None, description=None, category_ima
 
         if not route_slug:
             route_slug = frappe.scrub(category_name).replace("_", "-")
+        else:
+            route_slug = frappe.scrub(route_slug).replace("_", "-")
+
+        parent_val = (parent_category or "").strip() or None
+        if parent_val == route_slug:
+            parent_val = None
 
         if frappe.db.exists("Product Category", route_slug):
             cat = frappe.get_doc("Product Category", route_slug)
@@ -1112,8 +1136,16 @@ def save_category(category_name, route_slug=None, description=None, category_ima
                 cat.description = description
             if category_image is not None:
                 cat.category_image = category_image
+            cat.parent_category = parent_val
             cat.is_active = int(is_active)
+            cat.is_featured = int(is_featured or 0)
             cat.sort_order = int(sort_order or 0)
+            cat.collection_type = collection_type or "Manual"
+            cat.product_sort = product_sort or "Manual"
+            if meta_title is not None:
+                cat.meta_title = meta_title
+            if meta_description is not None:
+                cat.meta_description = meta_description
             cat.save(ignore_permissions=True)
             action = "updated"
         else:
@@ -1121,10 +1153,16 @@ def save_category(category_name, route_slug=None, description=None, category_ima
                 "doctype": "Product Category",
                 "category_name": category_name,
                 "route_slug": route_slug,
+                "parent_category": parent_val,
                 "description": description or "",
                 "category_image": category_image or "",
                 "is_active": int(is_active),
-                "sort_order": int(sort_order or 0)
+                "is_featured": int(is_featured or 0),
+                "sort_order": int(sort_order or 0),
+                "collection_type": collection_type or "Manual",
+                "product_sort": product_sort or "Manual",
+                "meta_title": meta_title or "",
+                "meta_description": meta_description or "",
             })
             cat.insert(ignore_permissions=True)
             action = "created"
@@ -1191,9 +1229,12 @@ def get_admin_coupons():
         coupons = frappe.get_all(
             "Store Coupon",
             fields=[
-                "name", "coupon_code", "discount_type", "discount_value",
-                "is_active", "min_order_amount", "max_discount_amount",
-                "valid_from", "valid_upto", "usage_limit", "times_used", "description"
+                "name", "title", "method", "coupon_code", "discount_type", "discount_value",
+                "is_active", "min_requirement_type", "min_order_amount", "min_quantity",
+                "max_discount_amount", "applies_to", "target_category",
+                "combine_with_products", "combine_with_shipping",
+                "valid_from", "valid_upto", "usage_limit", "one_per_customer",
+                "times_used", "description"
             ],
             order_by="creation desc"
         )
@@ -1205,9 +1246,12 @@ def get_admin_coupons():
 @frappe.whitelist()
 def save_coupon(coupon_code, discount_type="Percentage", discount_value=0,
                 min_order_amount=0, max_discount_amount=0, valid_from=None,
-                valid_upto=None, usage_limit=0, is_active=1, description=None):
+                valid_upto=None, usage_limit=0, is_active=1, description=None,
+                title=None, method="Discount Code", min_requirement_type="None",
+                min_quantity=0, one_per_customer=0, applies_to="All Products",
+                target_category=None, combine_with_products=0, combine_with_shipping=0):
     """
-    Creates or updates a promotional discount coupon.
+    Creates or updates a Shopify-style promotional discount coupon.
     """
     try:
         _check_admin_permission()
@@ -1216,41 +1260,54 @@ def save_coupon(coupon_code, discount_type="Percentage", discount_value=0,
         if not code:
             return {"status": "error", "message": _("Coupon code is required")}
 
+        # Normalize legacy "Fixed" option sent by older UI builds
+        if discount_type == "Fixed":
+            discount_type = "Flat Amount"
+        if discount_type not in ("Percentage", "Flat Amount", "Free Shipping"):
+            discount_type = "Percentage"
+
         val = float(discount_value or 0)
-        if val <= 0:
+        if discount_type != "Free Shipping" and val <= 0:
             return {"status": "error", "message": _("Discount value must be greater than zero")}
+        if discount_type == "Free Shipping":
+            val = 0
+
+        target_cat_val = (target_category or "").strip() or None
+        if applies_to != "Specific Category":
+            target_cat_val = None
+
+        fields_map = {
+            "title": (title or "").strip(),
+            "method": method or "Discount Code",
+            "discount_type": discount_type,
+            "discount_value": val,
+            "min_requirement_type": min_requirement_type or "None",
+            "min_order_amount": float(min_order_amount or 0),
+            "min_quantity": int(min_quantity or 0),
+            "max_discount_amount": float(max_discount_amount or 0),
+            "applies_to": applies_to or "All Products",
+            "target_category": target_cat_val,
+            "combine_with_products": int(combine_with_products or 0),
+            "combine_with_shipping": int(combine_with_shipping or 0),
+            "usage_limit": int(usage_limit or 0),
+            "one_per_customer": int(one_per_customer or 0),
+            "is_active": int(is_active),
+            "valid_from": valid_from or None,
+            "valid_upto": valid_upto or None,
+        }
 
         if frappe.db.exists("Store Coupon", code):
             coupon = frappe.get_doc("Store Coupon", code)
-            coupon.discount_type = discount_type
-            coupon.discount_value = val
-            coupon.min_order_amount = float(min_order_amount or 0)
-            coupon.max_discount_amount = float(max_discount_amount or 0)
-            if valid_from:
-                coupon.valid_from = valid_from
-            if valid_upto:
-                coupon.valid_upto = valid_upto
-            coupon.usage_limit = int(usage_limit or 0)
-            coupon.is_active = int(is_active)
+            for k, v in fields_map.items():
+                setattr(coupon, k, v)
             if description is not None:
                 coupon.description = description
             coupon.save(ignore_permissions=True)
             action = "updated"
         else:
-            coupon = frappe.get_doc({
-                "doctype": "Store Coupon",
-                "coupon_code": code,
-                "discount_type": discount_type,
-                "discount_value": val,
-                "min_order_amount": float(min_order_amount or 0),
-                "max_discount_amount": float(max_discount_amount or 0),
-                "valid_from": valid_from or None,
-                "valid_upto": valid_upto or None,
-                "usage_limit": int(usage_limit or 0),
-                "times_used": 0,
-                "is_active": int(is_active),
-                "description": description or ""
-            })
+            payload = {"doctype": "Store Coupon", "coupon_code": code, "times_used": 0, "description": description or ""}
+            payload.update(fields_map)
+            coupon = frappe.get_doc(payload)
             coupon.insert(ignore_permissions=True)
             action = "created"
 

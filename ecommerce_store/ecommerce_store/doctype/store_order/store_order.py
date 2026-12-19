@@ -98,6 +98,10 @@ class StoreOrder(Document):
         self._cancellation_reason = reason or "Admin cancelled order"
         self._status_note = reason or "Admin cancelled order"
         self.order_status = "Cancelled"
+        # Unpaid cancelled orders become "Voided" (matches Shopify behavior).
+        # Paid orders stay "Paid" until the merchant issues a refund.
+        if (self.payment_status or "Unpaid").strip() in ("", "Unpaid", "Pending", "Failed"):
+            self.payment_status = "Voided"
         if reason:
             self.customer_notes = ((self.customer_notes or "") + f"\n[Cancellation Reason: {reason}]").strip()
 
