@@ -525,6 +525,10 @@ def register_account(full_name, email, password, frontend_url=None):
         )
         user.insert(ignore_permissions=True)
         update_password(email, password)
+        try:
+            frappe.publish_realtime("hub_manager_updated", {"type": "account_created", "email": email})
+        except Exception:
+            pass
         return _send_verification_otp(email, full_name)
     except Exception as e:
         if "Too many requests" in str(e):
@@ -786,6 +790,10 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
             (job_id, email, availability.get("subdomain"), store_name, "Store setup queued...", now, now),
         )
         frappe.db.commit()
+        try:
+            frappe.publish_realtime("hub_manager_updated", {"type": "store_queued", "subdomain": availability.get("subdomain"), "email": email})
+        except Exception:
+            pass
 
         from frappe.utils.password import encrypt as _enc
         frappe.enqueue(
