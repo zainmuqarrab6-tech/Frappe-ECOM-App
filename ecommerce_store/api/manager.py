@@ -170,15 +170,14 @@ def get_csrf_token():
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def logout():
     """
-    Revoke every session of the current user on this store site, then clear
-    cookies. Logging out must invalidate server-side sessions, not just hide
-    the dashboard in the browser.
+    Revoke the caller's own session server-side, then clear cookies.
+
+    Only the current session is deleted. Revoking every session of the user
+    here meant a logout (or an automatic logout after a 401) in one browser
+    killed the same account's sessions on every other device, which then hit
+    401, logged out in turn, and kept knocking each other out.
     """
     try:
-        user = frappe.session.user
-        if user and user != "Guest":
-            from frappe.sessions import clear_sessions
-            clear_sessions(user, force=True)
         frappe.local.login_manager.logout()
         frappe.db.commit()
         return {"status": "success", "message": _("Logged out successfully.")}
