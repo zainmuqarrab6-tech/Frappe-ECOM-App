@@ -47,6 +47,6 @@ def hourly_abandoned_cart_reminders():
                 msg = f"<p>Hi {frappe.utils.escape_html(r.customer_name or 'there')},</p><p>You still have items in your cart. Complete your order before they sell out.</p>"
                 frappe.sendmail(recipients=[r.email], subject="You left items in your cart", message=msg, now=True)
             except Exception:
-                pass
+                frappe.log_error(title="tasks: cart reminder email failed", message=frappe.get_traceback())
     except Exception:
         frappe.log_error(frappe.get_traceback(), "hourly_abandoned_cart_reminders failed")

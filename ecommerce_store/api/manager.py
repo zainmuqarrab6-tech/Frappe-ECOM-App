@@ -33,7 +33,7 @@ def _log_activity(action, reference_doctype=None, reference_name=None, details=N
             "user": frappe.session.user,
         }).insert(ignore_permissions=True)
     except Exception:
-        pass
+        frappe.log_error(title="manager: log_activity failed", message=frappe.get_traceback())
 
 
 
@@ -467,7 +467,7 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
                 "order_status": order.order_status,
             })
         except Exception:
-            pass
+            frappe.log_error(title="manager: orders_updated realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -614,7 +614,7 @@ def delete_order(order_id):
         try:
             frappe.publish_realtime("orders_updated", {"type": "deleted", "order_id": order_id})
         except Exception:
-            pass
+            frappe.log_error(title="manager: order deleted realtime emit failed", message=frappe.get_traceback())
         return {"status": "success", "message": _("Order {0} deleted").format(order_id)}
     except Exception as e:
         return _safe_error(e, "manager api error")
@@ -645,7 +645,7 @@ def update_order_payment_status(order_id, payment_status, payment_method=None, p
         try:
             frappe.publish_realtime("orders_updated", {"type": "payment_updated", "order_id": order_id, "payment_status": payment_status})
         except Exception:
-            pass
+            frappe.log_error(title="manager: payment_updated realtime emit failed", message=frappe.get_traceback())
         return {"status": "success", "message": _("Payment status updated"), "payment_status": payment_status}
     except Exception as e:
         return _safe_error(e, "manager api error")
@@ -904,7 +904,7 @@ def save_product(product_id=None, title=None, price=None, compare_at_price=None,
         try:
             frappe.publish_realtime("catalog_updated", {"type": "product"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (product) realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -937,7 +937,7 @@ def delete_product(product_id):
         try:
             frappe.publish_realtime("catalog_updated", {"type": "product"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (product delete) realtime emit failed", message=frappe.get_traceback())
 
         return {"status": "success", "message": _("Product '{0}' deleted successfully").format(title)}
     except Exception as e:
@@ -966,7 +966,7 @@ def update_product_stock(product_id, stock_quantity):
         try:
             frappe.publish_realtime("catalog_updated", {"type": "stock"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (stock) realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -1068,7 +1068,7 @@ def create_stock_adjustment(items=None, reason=None, reference_note=None, notes=
         try:
             frappe.publish_realtime("catalog_updated", {"type": "stock"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (stock adjustment) realtime emit failed", message=frappe.get_traceback())
         return {"status": "success", "message": _("Stock adjustment saved"), "name": doc.name}
     except Exception as e:
         frappe.db.rollback()
@@ -1170,7 +1170,7 @@ def save_category(category_name, route_slug=None, description=None, category_ima
         try:
             frappe.publish_realtime("catalog_updated", {"type": "category"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (category) realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -1207,7 +1207,7 @@ def delete_category(category_id):
         try:
             frappe.publish_realtime("catalog_updated", {"type": "category"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (category delete) realtime emit failed", message=frappe.get_traceback())
 
         return {"status": "success", "message": _("Category deleted successfully")}
     except Exception as e:
@@ -1314,7 +1314,7 @@ def save_coupon(coupon_code, discount_type="Percentage", discount_value=0,
         try:
             frappe.publish_realtime("catalog_updated", {"type": "coupon"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (coupon) realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -1345,7 +1345,7 @@ def delete_coupon(coupon_code):
         try:
             frappe.publish_realtime("catalog_updated", {"type": "coupon"})
         except Exception:
-            pass
+            frappe.log_error(title="manager: catalog_updated (coupon delete) realtime emit failed", message=frappe.get_traceback())
 
         return {"status": "success", "message": _("Coupon '{0}' deleted").format(coupon_code)}
     except Exception as e:
@@ -1621,7 +1621,7 @@ def save_return_request(name=None, order=None, customer_name=None, reason=None, 
                             'adjusted_by': frappe.session.user,
                         }).insert(ignore_permissions=True)
                     except Exception:
-                        pass
+                        frappe.log_error(title="manager: RMA restock failed", message=frappe.get_traceback())
             doc.restocked = 1
 
         # Optional customer notification
@@ -1697,7 +1697,7 @@ def get_dashboard_insights():
             visit_stats['today'] = int(frappe.db.count('Store Visit', filters={'creation': ['>=', frappe.utils.today()]}) or 0)
             visit_stats['last_24h'] = int(frappe.db.count('Store Visit', filters={'creation': ['>=', frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)]}) or 0)
         except Exception:
-            pass
+            frappe.log_error(title="manager: visit stats read failed", message=frappe.get_traceback())
         return {'status':'success','data':{
             'recent_errors': recent_errors,
             'error_count_24h': int(error_count_24h or 0),
@@ -1768,7 +1768,7 @@ def save_purchase_receipt(name=None, supplier=None, product=None, quantity=1, co
                     'adjusted_by': frappe.session.user,
                 }).insert(ignore_permissions=True)
             except Exception:
-                pass
+                frappe.log_error(title="manager: purchase receipt restock failed", message=frappe.get_traceback())
             doc.restocked = 1
             doc.received_by = frappe.session.user
 
@@ -2239,7 +2239,7 @@ def save_admin_store_settings(store_name=None, store_email=None, store_phone=Non
         try:
             frappe.publish_realtime("settings_updated", {})
         except Exception:
-            pass
+            frappe.log_error(title="manager: settings_updated realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -2364,7 +2364,7 @@ def send_abandoned_cart_reminders(hours=24, limit=50):
                 frappe.sendmail(recipients=[r.email], subject=subject, message=msg, now=True)
                 sent.append(r.email)
             except Exception:
-                pass
+                frappe.log_error(title="manager: cart reminder email failed", message=frappe.get_traceback())
         frappe.db.commit()
         return {"status":"success","sent_count": len(sent), "sent": sent}
     except Exception as e:

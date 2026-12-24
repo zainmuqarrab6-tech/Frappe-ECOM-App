@@ -89,7 +89,7 @@ def update_return_status(name, status, notes=None, refund_status=None, refund_am
                     order.payment_status = "Refunded"
                     order.save(ignore_permissions=True)
             except Exception:
-                pass
+                frappe.log_error(title="returns: update order refund status failed", message=frappe.get_traceback())
 
     doc.save(ignore_permissions=True)
     doc.add_comment("Comment", f"Status: {prev} -> {status}")

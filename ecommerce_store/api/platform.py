@@ -182,7 +182,7 @@ def _registry_sync_from_disk():
                 row = cursor.fetchone()
                 owner_email = (row or {}).get('name')
         except Exception:
-            pass
+            frappe.log_error(title="platform: read store owner email failed", message=frappe.get_traceback())
         finally:
             if conn:
                 conn.close()

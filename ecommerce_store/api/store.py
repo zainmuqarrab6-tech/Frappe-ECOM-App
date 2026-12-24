@@ -147,4 +147,4 @@ def publish_store_event(doc, method=None):
         elif dt in ("Store Settings", "Store Theme Settings"):
             frappe.publish_realtime("settings_updated", payload, after_commit=True)
     except Exception:
-        pass
+        frappe.log_error(title="store: doc event realtime emit failed", message=frappe.get_traceback())

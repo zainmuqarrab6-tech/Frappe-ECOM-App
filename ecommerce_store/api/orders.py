@@ -339,7 +339,7 @@ def create_order(
                 "grand_total": order.grand_total,
             })
         except Exception:
-            pass
+            frappe.log_error(title="orders: status_changed realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",
@@ -556,7 +556,7 @@ def update_order_status(order_id, status, tracking_courier=None, tracking_number
                 "old_status": old_status,
             })
         except Exception:
-            pass
+            frappe.log_error(title="orders: status update realtime emit failed", message=frappe.get_traceback())
 
         return {
             "status": "success",

@@ -167,7 +167,7 @@ def deploy_theme_from_github(repo_url, branch="main", theme_name=None, publish_n
 			with open(config_file, "r") as f:
 				theme_meta = json.load(f)
 		except Exception:
-			pass
+			frappe.log_error(title="store_theme: read theme meta failed", message=frappe.get_traceback())
 
 	# Read custom CSS if present
 	custom_css = ""
@@ -177,7 +177,7 @@ def deploy_theme_from_github(repo_url, branch="main", theme_name=None, publish_n
 			with open(css_file, "r") as f:
 				custom_css = f.read()
 		except Exception:
-			pass
+			frappe.log_error(title="store_theme: read custom css failed", message=frappe.get_traceback())
 
 	# Create or update Store Theme document
 	if frappe.db.exists("Store Theme", theme_name):
