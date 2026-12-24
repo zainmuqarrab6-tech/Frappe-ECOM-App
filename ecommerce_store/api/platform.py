@@ -90,30 +90,42 @@ def _enforce_minimal_platform_access(email):
         frappe.clear_cache(user=email)
 
 
-def _purge_expired_unverified_account(email=None):
-    """
-    Delete unverified signup accounts once their OTP has expired.
+PENDING_ACCOUNT_MAX_DAYS = 7
 
+
+def _purge_stale_unverified_account(email=None, days=PENDING_ACCOUNT_MAX_DAYS):
+    """
+    Delete unverified accounts that were neither verified nor logged into for `days`.
+
+    An expired 15-minute OTP does NOT delete the account (the user can log in
+    to get a fresh code); only long-abandoned pending accounts are purged.
     Cleanup runs lazily on signup/verify/resend/login because the Frappe
-    scheduler is paused on this deployment, so expiry does not depend on a
-    background worker. Enabled accounts and accounts owning a store are never
-    deleted.
+    scheduler is paused on this deployment. Enabled accounts and accounts
+    owning a store are never deleted.
     """
     from ecommerce_store.api.manager import _ensure_admin_verification_table
     try:
         _ensure_admin_verification_table()
-        where = "verified = 0 AND expires_at IS NOT NULL AND expires_at < %s"
-        params = [now_datetime()]
+        cutoff = add_to_date(now_datetime(), days=-days)
+        # The 7-day inactivity clock resets whenever a fresh OTP is sent
+        # (signup, resend, or login on a pending account).
+        where = "u.enabled = 0 AND COALESCE(v.verified, 0) = 0 AND COALESCE(v.created_at, u.creation) < %s"
+        params = [cutoff]
         if email:
-            where += " AND email = %s"
+            where += " AND u.name = %s"
             params.append((email or "").strip().lower())
         rows = frappe.db.sql(
-            f"SELECT email FROM `tabAdmin Verification` WHERE {where} LIMIT 100",
+            f"""
+            SELECT u.name AS email FROM `tabUser` u
+            INNER JOIN `tabAdmin Verification` v ON v.email = u.name
+            WHERE {where}
+            LIMIT 100
+            """,
             params,
             as_dict=True,
         )
     except Exception:
-        frappe.log_error(title="platform: read expired verifications failed", message=frappe.get_traceback())
+        frappe.log_error(title="platform: read stale unverified accounts failed", message=frappe.get_traceback())
         return 0
 
     purged = 0
@@ -143,7 +155,7 @@ def _purge_expired_unverified_account(email=None):
             purged += 1
         except Exception:
             frappe.db.rollback()
-            frappe.log_error(title="platform: purge expired unverified account failed", message=frappe.get_traceback())
+            frappe.log_error(title="platform: purge stale unverified account failed", message=frappe.get_traceback())
     return purged
 
 
@@ -366,6 +378,7 @@ def _send_verification_otp(email, full_name):
         <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your One Solution Hub account. This code expires in 15 minutes.</p>
         <p style="margin:0 0 16px 0; font-size:28px; font-weight:700; letter-spacing:6px; color:#111827;">{otp}</p>
         <p style="margin:0 0 8px 0; font-size:13px; line-height:1.6; color:#4b5563;">If you did not create this account, you can safely ignore this email.</p>
+        <p style="margin:0 0 8px 0; font-size:12px; line-height:1.5; color:#6b7280;">Unverified accounts are removed after 7 days.</p>
         <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">One Solution Hub Support</p>
     </div>
     """
@@ -550,6 +563,17 @@ def _verify_locally(email, password):
         return False
 
 
+def _verify_pending_password(email, password):
+    """Check password for a disabled, unverified account before resending OTP."""
+    if not frappe.db.exists("User", email):
+        return False
+    try:
+        check_password(email, password)
+        return True
+    except Exception:
+        return False
+
+
 def _verify_on_store(config, email, password):
     """Check the same password against a tenant database's stored hash."""
     user = _site_user(config, email)
@@ -595,7 +619,7 @@ def register_account(full_name, email, password, frontend_url=None):
         email = (email or "").strip().lower()
         password = (password or "").strip()
 
-        _purge_expired_unverified_account(email)
+        _purge_stale_unverified_account(email)
 
         if not full_name or not email or not password:
             return {"status": "error", "message": _("Name, email and password are required.")}
@@ -704,8 +728,7 @@ def verify_email(token=None, email=None, otp=None):
 
         expires_at = rec.get("expires_at")
         if expires_at and get_datetime(expires_at) < now_datetime():
-            _purge_expired_unverified_account(rec.get("email"))
-            return {"status": "error", "message": _("The verification code expired. Please sign up again to receive a new one.")}
+            return {"status": "error", "message": _("The verification code expired. Please log in again to receive a new code.")}
 
         v_email = rec["email"]
         full_name = rec.get("full_name") or v_email
@@ -739,11 +762,28 @@ def login(usr, pwd):
         if not email or not password:
             return {"status": "error", "message": _("Email and password are required.")}
 
-        _purge_expired_unverified_account(email)
+        purged = _purge_stale_unverified_account(email)
+        if purged:
+            return {"status": "error", "message": _("Your unverified account was removed after 7 days of inactivity. Please sign up again.")}
 
+        # Correct password on a pending (disabled) account -> resend a fresh OTP
+        # so the frontend can take the user straight to the OTP screen.
         if frappe.db.exists("User", email):
             if not int(frappe.db.get_value("User", email, "enabled") or 0):
-                return {"status": "error", "message": _("Please verify your email before logging in.")}
+                if _verify_pending_password(email, password):
+                    full_name = frappe.db.get_value("User", email, "full_name") or email
+                    result = _send_verification_otp(email, full_name)
+                    if result.get("status") == "success":
+                        data = {"email": email, "needs_verification": True}
+                        if result.get("dev_otp"):
+                            data["dev_otp"] = result["dev_otp"]
+                        return {
+                            "status": "verification_required",
+                            "message": _("Your email is not verified yet. A fresh verification code has been sent."),
+                            "data": data,
+                        }
+                    return {"status": "error", "message": _("Could not send a verification code right now. Please try again.")}
+                return {"status": "error", "message": GENERIC_AUTH_ERROR}
 
         ok, full_name = _authenticate(email, password)
         if not ok:
@@ -1120,9 +1160,9 @@ def resend_verification(email: str):
         if not email:
             return {"status": "error", "message": _("Email is required.")}
 
-        purged = _purge_expired_unverified_account(email)
+        purged = _purge_stale_unverified_account(email)
         if purged:
-            return {"status": "error", "message": _("Your previous verification code expired and the unverified account was removed. Please sign up again.")}
+            return {"status": "error", "message": _("Your unverified account was removed after 7 days of inactivity. Please sign up again.")}
 
         from ecommerce_store.api.manager import _ensure_admin_verification_table
         _ensure_admin_verification_table()
@@ -1161,6 +1201,7 @@ def resend_verification(email: str):
             <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your One Solution Hub account. This code expires in 15 minutes.</p>
             <p style="margin:0 0 16px 0; font-size:28px; font-weight:700; letter-spacing:6px; color:#111827;">{otp}</p>
             <p style="margin:0 0 8px 0; font-size:13px; line-height:1.6; color:#4b5563;">If you did not request this code, you can safely ignore this email.</p>
+            <p style="margin:0 0 8px 0; font-size:12px; line-height:1.5; color:#6b7280;">Unverified accounts are removed after 7 days.</p>
             <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">One Solution Hub Support</p>
         </div>
         """

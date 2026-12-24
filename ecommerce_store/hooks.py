@@ -45,6 +45,6 @@ scheduler_events = {
     "daily": [
         "ecommerce_store.tasks.daily_low_stock_alert",
         "ecommerce_store.tasks.hourly_abandoned_cart_reminders",
-        "ecommerce_store.tasks.purge_expired_unverified_accounts",
+        "ecommerce_store.tasks.purge_stale_unverified_accounts",
     ],
 }
