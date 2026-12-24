@@ -234,7 +234,7 @@ def _safe_sendmail(recipients, subject, message, **kwargs):
         if not sender:
             from_addr = (frappe.conf.get("smtp_from") or frappe.conf.get("smtp_user") or "").strip()
             if from_addr and "<" not in from_addr:
-                sender_name = (frappe.conf.get("app_name") or "GharMart").strip()
+                sender_name = (frappe.conf.get("app_name") or "One Solution Hub").strip()
                 sender = f"{sender_name} <{from_addr}>"
             elif from_addr:
                 sender = from_addr
@@ -301,14 +301,14 @@ def _send_verification_otp(email, full_name):
     )
     frappe.db.commit()
 
-    subject = _("Your GharMart verification code")
+    subject = _("Your One Solution Hub verification code")
     email_html = f"""
     <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 10px; background: #ffffff; color: #1f2937;">
         <p style="margin:0 0 12px 0; font-size:16px;">Hello {frappe.utils.escape_html(full_name)},</p>
-        <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your GharMart account. This code expires in 10 minutes.</p>
+        <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your One Solution Hub account. This code expires in 10 minutes.</p>
         <p style="margin:0 0 16px 0; font-size:28px; font-weight:700; letter-spacing:6px; color:#111827;">{otp}</p>
         <p style="margin:0 0 8px 0; font-size:13px; line-height:1.6; color:#4b5563;">If you did not create this account, you can safely ignore this email.</p>
-        <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">GharMart Support</p>
+        <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">One Solution Hub Support</p>
     </div>
     """
     mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
@@ -973,14 +973,14 @@ def request_password_reset(email: str):
         )
         frappe.db.commit()
 
-        subject = _("Your GharMart password reset code")
+        subject = _("Your One Solution Hub password reset code")
         email_html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 10px; background: #ffffff; color: #1f2937;">
             <p style="margin:0 0 12px 0; font-size:16px;">Password reset request</p>
-            <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the code below to reset your GharMart password. This code expires in 10 minutes.</p>
+            <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the code below to reset your One Solution Hub password. This code expires in 10 minutes.</p>
             <p style="margin:0 0 16px 0; font-size:28px; font-weight:700; letter-spacing:6px; color:#111827;">{otp}</p>
             <p style="margin:0 0 8px 0; font-size:13px; line-height:1.6; color:#4b5563;">If you did not request a password reset, you can safely ignore this email.</p>
-            <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">GharMart Support</p>
+            <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">One Solution Hub Support</p>
         </div>
         """
         mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
@@ -1085,14 +1085,14 @@ def resend_verification(email: str):
         )
         frappe.db.commit()
 
-        subject = _("Your GharMart verification code")
+        subject = _("Your One Solution Hub verification code")
         email_html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 10px; background: #ffffff; color: #1f2937;">
             <p style="margin:0 0 12px 0; font-size:16px;">Hello {frappe.utils.escape_html(full_name)},</p>
-            <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your GharMart account. This code expires in 10 minutes.</p>
+            <p style="margin:0 0 16px 0; font-size:14px; line-height:1.6;">Use the verification code below to confirm your One Solution Hub account. This code expires in 10 minutes.</p>
             <p style="margin:0 0 16px 0; font-size:28px; font-weight:700; letter-spacing:6px; color:#111827;">{otp}</p>
             <p style="margin:0 0 8px 0; font-size:13px; line-height:1.6; color:#4b5563;">If you did not request this code, you can safely ignore this email.</p>
-            <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">GharMart Support</p>
+            <p style="margin:16px 0 0 0; font-size:12px; color:#6b7280;">One Solution Hub Support</p>
         </div>
         """
         mail_sent = _safe_sendmail(recipients=[email], subject=subject, message=email_html, now=True)
