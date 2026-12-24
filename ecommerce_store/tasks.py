@@ -50,3 +50,12 @@ def hourly_abandoned_cart_reminders():
                 frappe.log_error(title="tasks: cart reminder email failed", message=frappe.get_traceback())
     except Exception:
         frappe.log_error(frappe.get_traceback(), "hourly_abandoned_cart_reminders failed")
+
+
+def purge_expired_unverified_accounts():
+    """Delete expired unverified platform signup accounts (up to 100 per run)."""
+    try:
+        from ecommerce_store.api.platform import _purge_expired_unverified_account
+        _purge_expired_unverified_account()
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "purge_expired_unverified_accounts failed")
