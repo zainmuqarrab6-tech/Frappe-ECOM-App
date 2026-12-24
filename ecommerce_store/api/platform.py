@@ -47,6 +47,49 @@ GENERIC_AUTH_ERROR = _("Email or password is incorrect.")
 
 
 # ---------------------------------------------------------------------------
+# Platform account access model (control site)
+# ---------------------------------------------------------------------------
+
+def _ensure_store_owner_role_no_desk():
+    """The control-site Store Owner role must never grant Desk access."""
+    if not frappe.db.exists("Role", STORE_OWNER_ROLE):
+        role = frappe.get_doc({"doctype": "Role", "role_name": STORE_OWNER_ROLE, "desk_access": 0})
+        role.insert(ignore_permissions=True)
+    elif frappe.db.get_value("Role", STORE_OWNER_ROLE, "desk_access"):
+        frappe.db.set_value("Role", STORE_OWNER_ROLE, "desk_access", 0, update_modified=False)
+    frappe.db.commit()
+
+
+def _enforce_minimal_platform_access(email):
+    """
+    Keep platform signup accounts as Website Users (no Desk access).
+
+    Only downgrade accounts whose sole meaningful role is Store Owner; a user
+    explicitly granted a desk-access role (e.g. System Manager) is untouched.
+    """
+    _ensure_store_owner_role_no_desk()
+    if not frappe.db.exists("User", email):
+        return
+    assigned_roles = frappe.get_all(
+        "Has Role",
+        filters={"parent": email, "parenttype": "User"},
+        pluck="role",
+    )
+    if STORE_OWNER_ROLE not in assigned_roles:
+        return
+    desk_roles = frappe.get_all(
+        "Role",
+        filters={"name": ["in", assigned_roles], "desk_access": 1},
+        pluck="name",
+    )
+    if desk_roles:
+        return
+    if frappe.db.get_value("User", email, "user_type") != "Website User":
+        frappe.db.set_value("User", email, "user_type", "Website User", update_modified=False)
+        frappe.clear_cache(user=email)
+
+
+# ---------------------------------------------------------------------------
 # Tenant registry (control-site source of truth)
 # ---------------------------------------------------------------------------
 
@@ -500,14 +543,9 @@ def register_account(full_name, email, password, frontend_url=None):
         if len(password) < 8:
             return {"status": "error", "message": _("Password must be at least 8 characters.")}
 
-        # Control-site accounts are "Store Owner" only; tenant owners get
-        # "Store Administrator". Neither role may open Frappe Desk.
-        if not frappe.db.exists("Role", STORE_OWNER_ROLE):
-            role = frappe.get_doc({"doctype": "Role", "role_name": STORE_OWNER_ROLE, "desk_access": 0})
-            role.insert(ignore_permissions=True)
-        elif frappe.db.get_value("Role", STORE_OWNER_ROLE, "desk_access"):
-            frappe.db.set_value("Role", STORE_OWNER_ROLE, "desk_access", 0, update_modified=False)
-        frappe.db.commit()
+        # Control-site accounts are "Store Owner" only and Website Users;
+        # tenant owners get "Store Administrator". Neither role may open Desk.
+        _ensure_store_owner_role_no_desk()
 
         if frappe.db.exists("User", email):
             enabled = int(frappe.db.get_value("User", email, "enabled") or 0)
@@ -530,17 +568,18 @@ def register_account(full_name, email, password, frontend_url=None):
                 "email": email,
                 "first_name": full_name,
                 "enabled": 0,
-                "user_type": "System User",
+                "user_type": "Website User",
                 "send_welcome_email": 0,
                 "roles": [{"role": STORE_OWNER_ROLE}],
             }
         )
         user.insert(ignore_permissions=True)
+        _enforce_minimal_platform_access(email)
         update_password(email, password)
         try:
             frappe.publish_realtime("hub_manager_updated", {"type": "account_created", "email": email})
         except Exception:
-            pass
+            frappe.log_error(title="platform: account_created realtime emit failed", message=frappe.get_traceback())
         return _send_verification_otp(email, full_name)
     except Exception as e:
         if "Too many requests" in str(e):
@@ -611,6 +650,7 @@ def verify_email(token=None, email=None, otp=None):
         if not frappe.db.exists("User", v_email):
             return {"status": "error", "message": _("User account not found for this verification.")}
 
+        _enforce_minimal_platform_access(v_email)
         frappe.db.set_value("User", v_email, "enabled", 1, update_modified=False)
         frappe.db.sql("UPDATE `tabAdmin Verification` SET verified=1 WHERE email=%s", (v_email,))
         frappe.db.commit()
@@ -805,7 +845,7 @@ def create_store(store_name, subdomain, admin_email, admin_password, admin_full_
         try:
             frappe.publish_realtime("hub_manager_updated", {"type": "store_queued", "subdomain": availability.get("subdomain"), "email": email})
         except Exception:
-            pass
+            frappe.log_error(title="platform: store_queued realtime emit failed", message=frappe.get_traceback())
 
         from frappe.utils.password import encrypt as _enc
         frappe.enqueue(
